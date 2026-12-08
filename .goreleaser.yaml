@@ -7,8 +7,21 @@ builds:
     binary: sv
     env:
       - CGO_ENABLED=0
-    goos: [linux]
-    goarch: [amd64, arm64]
+    goos: [linux, windows, darwin]
+    goarch: [386, amd64, arm, arm64]
+    goarm: [7]
+    goamd64: [v1]
+    ignore:
+      - goos: windows
+        goarch: 386
+      - goos: windows
+        goarch: arm
+      - goos: windows
+        goarch: arm64
+      - goos: darwin
+        goarch: 386
+      - goos: darwin
+        goarch: arm
     ldflags:
       - -s -w
       - -buildid=
@@ -16,7 +29,21 @@ builds:
 
 archives:
   - formats: [tar.gz]
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+# UPX is applied to Linux and Windows only. UPX 5.x does not support macOS;
+# forced --force-macos binaries crash on arm64, so darwin assets stay as
+# normal tar.gz archives.
+upx:
+  - enabled: true
+    ids: [sv]
+    goos: [linux, windows]
+    compress: best
+    lzma: true
 
 checksum:
   name_template: checksums.txt

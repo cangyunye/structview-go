@@ -23,6 +23,16 @@ curl -L https://github.com/cangyunye/structview-go/releases/latest/download/stru
 sudo install -m 0755 sv /usr/local/bin/sv
 ```
 
+### 发布平台
+
+| 系统 | 架构 | 压缩 |
+|---|---|---|
+| Linux | 386 / amd64 / armv7 / arm64 | UPX |
+| Windows | amd64 | UPX（zip） |
+| macOS | amd64 / arm64 | 普通 tar.gz |
+
+UPX 5.x 不支持 macOS；`--force-macos` 生成的 arm64 二进制会崩溃，因此 macOS 资产保持普通 tar.gz（下载仍是压缩包，只是二进制未经过 UPX）。Linux/Windows 资产全部使用 `upx --best --lzma`。
+
 ### go install
 
 ```bash
@@ -49,13 +59,13 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false \
   -ldflags="-s -w -buildid=" -o bin/sv ./cmd/sv
 ```
 
-可选压缩：
+可选压缩（Linux/Windows 二进制）：
 
 ```bash
 make upx            # 约 6.0 MB -> 1.7 MB
 ```
 
-UPX 会增加启动解压时间，也可能被安全软件误报，默认不使用。
+UPX 会增加启动解压时间，也可能被安全软件误报，默认不使用；macOS 不支持 UPX。
 
 ## 使用
 

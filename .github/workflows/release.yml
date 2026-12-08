@@ -17,6 +17,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Install UPX
+        run: |
+          curl -sSL https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz | tar -xJ
+          sudo install -m 0755 upx-5.3.1-amd64_linux/upx /usr/local/bin/upx
+          upx --version | head -1
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
