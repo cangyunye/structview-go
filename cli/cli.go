@@ -30,7 +30,7 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {

@@ -1,5 +1,5 @@
 BINARY ?= bin/sv
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
 LDFLAGS ?= -s -w -buildid= -X github.com/cangyunye/structview-go/cli.version=$(VERSION)
 GO_BUILD = -trimpath -buildvcs=false -ldflags="$(LDFLAGS)"
 

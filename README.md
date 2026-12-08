@@ -20,7 +20,7 @@
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.1.0_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.2.0_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
 ```
 
@@ -148,14 +148,14 @@ gofmt -w .
 打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产：
 
 ```bash
-git tag -a v0.1.0 -m "v0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "v0.2.0"
+git push origin v0.2.0
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.1.0
+make cross VERSION=0.2.0
 ```
 
 ## License
