@@ -19,8 +19,11 @@ jobs:
           go-version-file: go.mod
       - name: Install UPX
         run: |
-          curl -sSL https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz | tar -xJ
-          sudo install -m 0755 upx-5.3.1-amd64_linux/upx /usr/local/bin/upx
+          tmp="$(mktemp -d)"
+          curl -sSL https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz -o "$tmp/upx.tar.xz"
+          tar -xJf "$tmp/upx.tar.xz" -C "$tmp"
+          sudo install -m 0755 "$tmp/upx-5.3.1-amd64_linux/upx" /usr/local/bin/upx
+          rm -rf "$tmp"
           upx --version | head -1
       - uses: goreleaser/goreleaser-action@v7
         with:
