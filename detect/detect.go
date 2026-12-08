@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -23,17 +24,70 @@ type Detection struct {
 	Notes          []string
 }
 
-// SplitLines splits raw bytes on LF, removes a trailing CR from each line and
-// drops one final empty element. This mirrors detect.split_lines in Python.
-func SplitLines(data []byte) [][]byte {
-	lines := strings.Split(string(data), "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+// ResolveWideEncoding returns a concrete UTF-16/32 codec for enc, choosing
+// endianness from the BOM for the generic utf-16/utf-32 names. It returns ""
+// for encodings whose newline bytes are single-byte.
+func ResolveWideEncoding(enc string, data []byte) string {
+	switch textenc.Normalize(enc) {
+	case "utf-16":
+		if bytes.HasPrefix(data, []byte{0xFE, 0xFF}) {
+			return "utf-16-be"
+		}
+		return "utf-16-le"
+	case "utf-32":
+		if bytes.HasPrefix(data, []byte{0x00, 0x00, 0xFE, 0xFF}) {
+			return "utf-32-be"
+		}
+		return "utf-32-le"
+	case "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be":
+		return textenc.Normalize(enc)
+	default:
+		return ""
 	}
-	out := make([][]byte, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
-		out = append(out, []byte(line))
+}
+
+// SplitLines splits raw bytes into lines on CRLF, LF, or CR and drops one final
+// empty element. UTF-16/32 newlines span multiple bytes (e.g. BE CRLF is
+// 00 0D 00 0A), so those encodings are decoded, split as text, and re-encoded;
+// slicing them on a single LF would leave stray bytes that fixed-width parsing
+// mistakes for trailing material. Mirrors detect.split_lines in Python.
+func SplitLines(data []byte, encoding ...string) [][]byte {
+	enc := ""
+	if len(encoding) > 0 {
+		enc = encoding[0]
+	}
+	wide := ResolveWideEncoding(enc, data)
+	data = textenc.StripBOM(data)
+	if wide != "" {
+		text, _ := textenc.Decode(data, wide)
+		lines := SplitTextLines(text)
+		out := make([][]byte, 0, len(lines))
+		for _, line := range lines {
+			b, err := textenc.Encode(line.Text, wide)
+			if err != nil {
+				b = []byte(line.Text)
+			}
+			out = append(out, b)
+		}
+		return out
+	}
+	var out [][]byte
+	start := 0
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '\r':
+			out = append(out, data[start:i])
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
+		case '\n':
+			out = append(out, data[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(data) {
+		out = append(out, data[start:])
 	}
 	return out
 }
@@ -104,12 +158,25 @@ func ScanDelimiter(lines []string) (string, string) {
 	return "", ""
 }
 
-// DetectLineEnding returns (code, description).
-func DetectLineEnding(data []byte) (string, string) {
+// DetectLineEnding returns (code, description). UTF-16/32 newlines are
+// multi-byte sequences, so those encodings are decoded and counted as text.
+func DetectLineEnding(data []byte, encoding ...string) (string, string) {
+	enc := ""
+	if len(encoding) > 0 {
+		enc = encoding[0]
+	}
+	if wide := ResolveWideEncoding(enc, data); wide != "" {
+		text, _ := textenc.Decode(textenc.StripBOM(data), wide)
+		return lineEndingFromCounts(strings.Count(text, "\r\n"),
+			strings.Count(text, "\n")-strings.Count(text, "\r\n"),
+			strings.Count(text, "\r")-strings.Count(text, "\r\n"))
+	}
 	s := string(data)
 	crlf := strings.Count(s, "\r\n")
-	lf := strings.Count(s, "\n") - crlf
-	cr := strings.Count(s, "\r") - crlf
+	return lineEndingFromCounts(crlf, strings.Count(s, "\n")-crlf, strings.Count(s, "\r")-crlf)
+}
+
+func lineEndingFromCounts(crlf, lf, cr int) (string, string) {
 	var kinds []string
 	if crlf > 0 {
 		kinds = append(kinds, "dos")
@@ -152,7 +219,7 @@ func DetectLineEnding(data []byte) (string, string) {
 func Detect(data []byte) Detection {
 	det := Detection{}
 	det.Encoding, det.EncodingNotes = textenc.Detect(data)
-	rawLines := SplitLines(data)
+	rawLines := SplitLines(data, det.Encoding)
 	det.LineLens = make([]int, 0, len(rawLines))
 	for _, line := range rawLines {
 		det.LineLens = append(det.LineLens, len(line))
@@ -162,7 +229,7 @@ func Detect(data []byte) Detection {
 			det.LineCount++
 		}
 	}
-	det.LineEnding, det.LineEndingDesc = DetectLineEnding(data)
+	det.LineEnding, det.LineEndingDesc = DetectLineEnding(data, det.Encoding)
 	text, _ := textenc.Decode(data, det.Encoding)
 	lines := SplitTextLines(text)
 

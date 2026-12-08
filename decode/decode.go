@@ -45,9 +45,16 @@ func ParseFixed(data []byte, s *spec.Spec, encoding string) (*model.ParseResult,
 		}
 	}
 	var warnings []string
+	if wide := detect.ResolveWideEncoding(encoding, data); wide != "" {
+		encoding = wide
+	}
 	data = textenc.StripBOM(data)
-	lines := detect.SplitLines(data)
+	lines := detect.SplitLines(data, encoding)
 	n := len(lines)
+
+	shortAt := func(line []byte, defs []model.FieldDef) bool {
+		return s.AllowShort && shortAtBoundary(len(line), defs)
+	}
 
 	headTitle := "文件头"
 	if s.HeaderName != "" {
@@ -64,7 +71,8 @@ func ParseFixed(data []byte, s *spec.Spec, encoding string) (*model.ParseResult,
 		if n == 0 {
 			warnings = append(warnings, "文件为空，缺少头记录")
 		} else {
-			header = parseSection(lines[0], s.HeaderFields, encoding, 1, &warnings, headTitle)
+			header = parseSection(lines[0], s.HeaderFields, encoding, 1, &warnings, headTitle,
+				shortAt(lines[0], s.HeaderFields))
 			lo = 1
 		}
 	}
@@ -72,17 +80,22 @@ func ParseFixed(data []byte, s *spec.Spec, encoding string) (*model.ParseResult,
 		if n <= lo {
 			warnings = append(warnings, "文件行数不足，缺少尾记录")
 		} else {
-			trailer = parseSection(lines[n-1], s.TailFields, encoding, n, &warnings, tailTitle)
+			trailer = parseSection(lines[n-1], s.TailFields, encoding, n, &warnings, tailTitle,
+				shortAt(lines[n-1], s.TailFields))
 			hi = n - 1
 		}
 	}
 
 	body := lines[lo:hi]
-	if s.RecordLen > 0 {
-		for k, line := range body {
-			if len(line) != s.RecordLen {
-				warnings = append(warnings, fmt.Sprintf("行%d: 行长 %dB ≠ record_len %dB", lo+k+1, len(line), s.RecordLen))
-			}
+	shortFlags := make([]bool, len(body))
+	shortCount := 0
+	for k, line := range body {
+		shortFlags[k] = shortAt(line, s.Fields)
+		if shortFlags[k] {
+			shortCount++
+		}
+		if s.RecordLen > 0 && len(line) != s.RecordLen && !shortFlags[k] {
+			warnings = append(warnings, fmt.Sprintf("行%d: 行长 %dB ≠ record_len %dB", lo+k+1, len(line), s.RecordLen))
 		}
 	}
 	records := make([]model.Record, 0, len(body))
@@ -90,8 +103,18 @@ func ParseFixed(data []byte, s *spec.Spec, encoding string) (*model.ParseResult,
 		records = append(records, model.Record{
 			Index:  j + 1,
 			LineNo: lo + j + 1,
-			Fields: parseFixedLine(line, s.Fields, encoding, lo+j+1, &warnings),
+			Fields: parseFixedLine(line, s.Fields, encoding, lo+j+1, &warnings, shortFlags[j]),
 		})
+	}
+	var notes []string
+	if shortCount > 0 {
+		notes = append(notes, fmt.Sprintf("%d 条记录短于协议长度，尾部缺失字段按“未提供”展示", shortCount))
+	}
+	if header != nil && anyMissing(header.Fields) {
+		notes = append(notes, "文件头短于声明长度，尾部缺失字段按“未提供”展示")
+	}
+	if trailer != nil && anyMissing(trailer.Fields) {
+		notes = append(notes, "文件尾短于声明长度，尾部缺失字段按“未提供”展示")
 	}
 	return &model.ParseResult{
 		Fmt:      "fixed",
@@ -101,20 +124,54 @@ func ParseFixed(data []byte, s *spec.Spec, encoding string) (*model.ParseResult,
 		Header:   header,
 		Trailer:  trailer,
 		Warnings: warnings,
+		Notes:    notes,
 	}, nil
 }
 
-func parseFixedLine(line []byte, defs []model.FieldDef, encoding string, lineNo int, warnings *[]string) []model.Field {
+// shortAtBoundary reports whether n ends exactly at a field boundary and is
+// shorter than the full record (0 < n < total). allow_short only accepts whole
+// missing fields; a line ending inside a field is still treated as truncation.
+func shortAtBoundary(n int, defs []model.FieldDef) bool {
+	if n <= 0 || len(defs) == 0 {
+		return false
+	}
+	acc := 0
+	for i := 0; i < len(defs)-1; i++ {
+		if defs[i].Length == nil {
+			continue
+		}
+		acc += *defs[i].Length
+		if n == acc {
+			return true
+		}
+	}
+	return false
+}
+
+func anyMissing(fields []model.Field) bool {
+	for _, f := range fields {
+		if f.Missing {
+			return true
+		}
+	}
+	return false
+}
+
+func parseFixedLine(line []byte, defs []model.FieldDef, encoding string, lineNo int, warnings *[]string, allowShort bool) []model.Field {
 	var out []model.Field
 	pos := 0
 	for _, fd := range defs {
 		length := *fd.Length
-		end := pos + length
-		if end > len(line) {
-			end = len(line)
+		var chunk []byte
+		if pos < len(line) {
+			end := pos + length
+			if end > len(line) {
+				end = len(line)
+			}
+			chunk = line[pos:end]
 		}
-		chunk := line[pos:end]
-		if len(chunk) < length {
+		missing := allowShort && len(chunk) == 0
+		if len(chunk) < length && !missing {
 			*warnings = append(*warnings, fmt.Sprintf("行%d: 字段 %s 不足 %d 字节（仅 %dB）", lineNo, fd.Name, length, len(chunk)))
 		}
 		enc := encoding
@@ -127,7 +184,7 @@ func parseFixedLine(line []byte, defs []model.FieldDef, encoding string, lineNo 
 		lenCopy := length
 		out = append(out, model.Field{
 			Name: fd.Name, Type: fd.Type, Raw: text, Value: value, Error: errMsg,
-			Offset: &offset, Length: &lenCopy, Scale: fd.Scale,
+			Offset: &offset, Length: &lenCopy, Scale: fd.Scale, Missing: missing,
 		})
 		pos += length
 	}
@@ -145,8 +202,8 @@ func parseFixedLine(line []byte, defs []model.FieldDef, encoding string, lineNo 
 	return out
 }
 
-func parseSection(line []byte, defs []model.FieldDef, encoding string, lineNo int, warnings *[]string, title string) *model.Section {
-	return &model.Section{Title: title, Fields: parseFixedLine(line, defs, encoding, lineNo, warnings)}
+func parseSection(line []byte, defs []model.FieldDef, encoding string, lineNo int, warnings *[]string, title string, allowShort bool) *model.Section {
+	return &model.Section{Title: title, Fields: parseFixedLine(line, defs, encoding, lineNo, warnings, allowShort)}
 }
 
 // ParseDelimited implements delimiter-separated records with CSV quoting for

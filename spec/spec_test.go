@@ -97,6 +97,41 @@ func TestLoadSpecRecordLenMismatchWarning(t *testing.T) {
 	}
 }
 
+func TestLoadSpecAllowShort(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.yaml")
+	writeFile(t, path, "format: fixed\nallow_short: true\nfields:\n  - {name: A, type: str, len: 4}\n")
+	s, err := LoadSpec(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.AllowShort {
+		t.Fatal("allow_short not parsed")
+	}
+}
+
+func TestLoadSpecAllowShortMustBeBool(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.yaml")
+	writeFile(t, path, "format: fixed\nallow_short: maybe\nfields:\n  - {name: A, type: str, len: 4}\n")
+	if _, err := LoadSpec(path); err == nil || !strings.Contains(err.Error(), "true/false") {
+		t.Fatalf("expected bool error, got %v", err)
+	}
+}
+
+func TestLoadSpecAllowShortOnlyFixed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "d.yaml")
+	writeFile(t, path, "format: delimited\ndelimiter: \"|\"\nallow_short: true\nfields:\n  - {name: A, type: str}\n")
+	s, err := LoadSpec(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(s.Warnings, " "), "allow_short") {
+		t.Fatalf("warnings = %#v", s.Warnings)
+	}
+}
+
 func TestSidecarMappingAndList(t *testing.T) {
 	dir := t.TempDir()
 	main := filepath.Join(dir, "t.yaml")

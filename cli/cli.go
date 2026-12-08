@@ -169,7 +169,7 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 	if generic {
 		res.Fmt = "generic"
 	}
-	res.LineEnding, _ = detect.DetectLineEnding(data)
+	res.LineEnding, _ = detect.DetectLineEnding(data, res.Encoding)
 	if res.LineEnding == "mixed" {
 		res.Warnings = append(res.Warnings, "行尾混用 CRLF/LF/CR（对账文件通常要求统一行尾），已按各自行尾正常切分")
 	}
@@ -364,6 +364,9 @@ func runSpecCheck(path string, noColor bool) error {
 	if s.RecordLen > 0 {
 		info += fmt.Sprintf("  record_len=%dB", s.RecordLen)
 	}
+	if s.AllowShort {
+		info += "  allow_short=true"
+	}
 	if err := p.Println(info); err != nil {
 		return err
 	}
@@ -462,26 +465,29 @@ func resolveSpec(matchName, proto string) (*spec.Spec, string, error) {
 		return nil, "", err
 	}
 	if proto != "" {
+		// Explicit --proto paths stay relative to the caller's cwd.
 		s, err := spec.LoadSpec(resolvePath(cwd, proto))
 		if err != nil {
 			return nil, "", err
 		}
 		return s, "CLI --proto " + proto, nil
 	}
-	cfg, err := config.Load(cwd)
+	exe, _ := os.Executable()
+	base := config.FindBase(exe, cwd)
+	cfg, err := config.Load(base)
 	if err != nil {
 		return nil, "", err
 	}
 	for _, ov := range cfg.Overrides {
 		if spec.MatchGlob(ov.Glob, filepath.Base(matchName)) {
-			s, err := spec.LoadSpec(resolvePath(cwd, ov.Spec))
+			s, err := spec.LoadSpec(resolvePath(base, ov.Spec))
 			if err != nil {
 				return nil, "", err
 			}
 			return s, fmt.Sprintf("项目配置 overrides['%s'] → %s", ov.Glob, ov.Spec), nil
 		}
 	}
-	s, _ := spec.FindSpec(matchName, cfg.SearchDirs(cwd))
+	s, _ := spec.FindSpec(matchName, cfg.SearchDirs(base))
 	if s != nil {
 		return s, "spec match: " + s.Path, nil
 	}

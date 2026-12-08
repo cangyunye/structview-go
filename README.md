@@ -6,11 +6,12 @@
 
 ## 特性
 
-- **定长（fixed）**：按字节切片，`len` 一律按字节；支持 GBK 中文、隐含小数、日期、枚举
+- **定长（fixed）**：按字节切片，`len` 一律按字节；支持 GBK 中文、隐含小数、日期、枚举；`allow_short` 允许记录尾部整段缺字段
 - **变长分隔符（delimited）**：单字符分隔符走 CSV 引号规则，多字符走普通 split
 - **配置驱动**：`.structview/config.yaml` + `specs/*.yaml`，改配置即生效
 - **头/体/尾**：同名 `.head.yaml` / `.tail.yaml` sidecar
 - **编码**：BOM / UTF-8 / GB18030 / GBK / Latin-1 / UTF-16 / UTF-32
+- **行尾**：自动识别 DOS(CRLF) / Unix(LF) / Mac(CR) / 混用；UTF-16/32 的多字节行尾按编码切分，不计入字段字节
 - **视图**：`table` / `detail` / `hex`，类型着色、CJK 宽度、宽表按终端宽度分段
 - **单静态二进制**：Linux amd64 约 6 MB
 
@@ -69,7 +70,7 @@ UPX 会增加启动解压时间，也可能被安全软件误报，默认不使�
 
 ## 使用
 
-在包含 `.structview/config.yaml`、`specs/` 的项目目录运行：
+把 `sv` 放在包含 `.structview/config.yaml` 或 `specs/` 的目录（也支持放在其 `bin/` 子目录），即可从**任意工作目录**运行：程序会从可执行文件所在目录向上查找项目根；只有找不到时才回退到当前工作目录（兼容 `go install` 到 GOBIN 的旧用法）。
 
 ```bash
 sv read samples/data/T1.111.2020.csv
@@ -81,16 +82,16 @@ sv detect samples/data/unknown.dat
 cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 ```
 
-本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`，可直接在仓库根目录运行上述命令。
+本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`；spec/配置从任意目录都能命中，示例中的数据文件路径按实际位置调整（或使用绝对路径）。
 
-配置/路径解析与 Python 版一致：相对进程 cwd；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。
+配置/路径解析：`specs_dir`、`overrides[].spec` 相对**项目根**（可执行文件向上找到的目录）解析；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。CLI 显式参数（`-p/--proto`、输入文件路径）仍相对**当前工作目录**。
 
 ## 配置兼容性
 
 保留：
 
 - `.structview/config.yaml` 的 `specs_dir` / `overrides`
-- spec 顶层 `name` / `match` / `format`（fixed/delimited）/ `encoding` / `delimiter` / `quote` / `escape` / `record_len` / `fields`
+- spec 顶层 `name` / `match` / `format`（fixed/delimited）/ `encoding` / `delimiter` / `quote` / `escape` / `record_len` / `allow_short` / `fields`
 - 字段 `name` / `type` / `len`（别名 `length`）/ `fmt` / `scale` / `map` / `encoding` / `sample`
 - 同名 `.head.yaml` / `.tail.yaml` sidecar（映射式或顶层列表式）
 

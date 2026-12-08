@@ -127,6 +127,69 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func writeFixedShortFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "short.yaml")
+	dataPath := filepath.Join(dir, "short.dat")
+	if err := os.WriteFile(specPath, []byte(`name: Short
+format: fixed
+encoding: utf-8
+record_len: 10
+allow_short: true
+fields:
+  - {name: A, type: str, len: 4}
+  - {name: B, type: str, len: 4}
+  - {name: C, type: str, len: 2}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataPath, []byte("abcd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return specPath, dataPath
+}
+
+func TestReadAllowShortDetail(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	specPath, dataPath := writeFixedShortFixture(t)
+	out, err := capture(t, "read", dataPath, "-p", specPath, "-t", "detail", "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"— 未提供", "短于协议长度"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "不足") {
+		t.Fatalf("unexpected per-field warning:\n%s", out)
+	}
+}
+
+func TestReadAllowShortTable(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	specPath, dataPath := writeFixedShortFixture(t)
+	out, err := capture(t, "read", dataPath, "-p", specPath, "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "—") || strings.Contains(out, "不足") {
+		t.Fatalf("unexpected table output:\n%s", out)
+	}
+}
+
+func TestSpecCheckAllowShort(t *testing.T) {
+	specPath, _ := writeFixedShortFixture(t)
+	out, err := capture(t, "spec", "check", specPath, "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "allow_short=true") {
+		t.Fatalf("missing allow_short in output:\n%s", out)
+	}
+}
+
 func TestReadConfigOverride(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".structview"), 0o755); err != nil {

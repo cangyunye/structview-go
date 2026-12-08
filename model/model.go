@@ -15,14 +15,15 @@ type FieldDef struct {
 
 // Field is one parsed field inside a record, section, or table row.
 type Field struct {
-	Name   string
-	Type   string
-	Raw    string // decoded, untrimmed original chunk/cell
-	Value  string // formatted display value
-	Error  string // non-fatal parse error
-	Offset *int   // fixed mode: starting byte offset
-	Length *int   // fixed mode: declared/observed byte length
-	Scale  *int   // dec: implied decimal places
+	Name    string
+	Type    string
+	Raw     string // decoded, untrimmed original chunk/cell
+	Value   string // formatted display value
+	Error   string // non-fatal parse error
+	Offset  *int   // fixed mode: starting byte offset
+	Length  *int   // fixed mode: declared/observed byte length
+	Scale   *int   // dec: implied decimal places
+	Missing bool   // fixed: record ended before this field (allow_short)
 }
 
 // Record is one body record.
@@ -50,4 +51,5 @@ type ParseResult struct {
 	Header     *Section
 	Trailer    *Section
 	Warnings   []string
+	Notes      []string // informational lines (e.g. allow_short summary)
 }

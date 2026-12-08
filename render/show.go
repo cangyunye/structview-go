@@ -16,6 +16,9 @@ func Show(w io.Writer, res *model.ParseResult, opts Options) error {
 	if err := showNotes(p, opts.ExtraLines); err != nil {
 		return err
 	}
+	if err := showNotes(p, res.Notes); err != nil {
+		return err
+	}
 	if res.Header != nil {
 		if err := showSection(p, res.Header); err != nil {
 			return err

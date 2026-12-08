@@ -67,3 +67,34 @@ func TestSearchDirsAbsolute(t *testing.T) {
 		t.Fatalf("absolute dir = %q", dirs[0])
 	}
 }
+
+func TestFindBaseWalksUpFromExecutable(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "specs_dir: specs\n")
+	cwd := t.TempDir()
+	exe := filepath.Join(root, "bin", "sv")
+	if got := FindBase(exe, cwd); got != root {
+		t.Fatalf("FindBase = %q want %q", got, root)
+	}
+}
+
+func TestFindBaseUsesSpecsDirWithoutConfig(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "specs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	exe := filepath.Join(root, "sv")
+	if got := FindBase(exe, cwd); got != root {
+		t.Fatalf("FindBase = %q want %q", got, root)
+	}
+}
+
+func TestFindBaseFallsBackToCwd(t *testing.T) {
+	isolated := t.TempDir()
+	cwd := t.TempDir()
+	exe := filepath.Join(isolated, "nested", "sv")
+	if got := FindBase(exe, cwd); got != cwd {
+		t.Fatalf("FindBase = %q want cwd %q", got, cwd)
+	}
+}

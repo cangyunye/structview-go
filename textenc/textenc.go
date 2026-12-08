@@ -205,6 +205,62 @@ func DecodeChunk(data []byte, enc string) string {
 	return text
 }
 
+// Encode converts text back to bytes in enc. It is used by the encoding-aware
+// line splitter to re-encode individual lines without adding a BOM.
+func Encode(s, enc string) ([]byte, error) {
+	enc = Normalize(enc)
+	switch enc {
+	case "utf-8", "utf-8-sig":
+		return []byte(s), nil
+	case "latin-1":
+		out := make([]byte, 0, len(s))
+		for _, r := range s {
+			out = append(out, byte(r))
+		}
+		return out, nil
+	case "utf-16-le", "utf-16-be":
+		units := utf16.Encode([]rune(s))
+		out := make([]byte, len(units)*2)
+		be := enc == "utf-16-be"
+		for i, u := range units {
+			if be {
+				out[i*2] = byte(u >> 8)
+				out[i*2+1] = byte(u)
+			} else {
+				out[i*2] = byte(u)
+				out[i*2+1] = byte(u >> 8)
+			}
+		}
+		return out, nil
+	case "utf-32-le", "utf-32-be":
+		runes := []rune(s)
+		out := make([]byte, len(runes)*4)
+		be := enc == "utf-32-be"
+		for i, r := range runes {
+			v := uint32(r)
+			if be {
+				out[i*4] = byte(v >> 24)
+				out[i*4+1] = byte(v >> 16)
+				out[i*4+2] = byte(v >> 8)
+				out[i*4+3] = byte(v)
+			} else {
+				out[i*4] = byte(v)
+				out[i*4+1] = byte(v >> 8)
+				out[i*4+2] = byte(v >> 16)
+				out[i*4+3] = byte(v >> 24)
+			}
+		}
+		return out, nil
+	default:
+		encd, ok := encodingFor(enc)
+		if !ok {
+			return nil, fmt.Errorf("unknown encoding %s", enc)
+		}
+		out, _, err := transform.Bytes(encd.NewEncoder(), []byte(s))
+		return out, err
+	}
+}
+
 // EncodeLen returns the byte length of s in the requested encoding, matching
 // the detail view's "(n bytes)" suffix.
 func EncodeLen(s, enc string) int {

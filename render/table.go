@@ -60,7 +60,9 @@ func autoPerLine(p *Printer, res *model.ParseResult, raw bool) int {
 				continue
 			}
 			v := r.Fields[j].Value
-			if raw {
+			if r.Fields[j].Missing {
+				v = "—"
+			} else if raw {
 				v = strings.TrimSpace(r.Fields[j].Raw)
 			}
 			if vw := lipgloss.Width(v); vw > w {
@@ -107,10 +109,13 @@ func showBlock(p *Printer, res *model.ParseResult, raw bool, start, end int) err
 		for j := start; j < end; j++ {
 			value := ""
 			if j < len(r.Fields) {
-				if raw {
-					value = strings.TrimSpace(r.Fields[j].Raw)
+				f := r.Fields[j]
+				if f.Missing {
+					value = "—"
+				} else if raw {
+					value = strings.TrimSpace(f.Raw)
 				} else {
-					value = r.Fields[j].Value
+					value = f.Value
 				}
 			}
 			cells = append(cells, value)
@@ -174,6 +179,9 @@ func bodyCellStyle(f model.Field, raw bool, warning bool) lipgloss.Style {
 	st := lipgloss.NewStyle().Padding(0, 1)
 	if warning {
 		st = st.Foreground(lipgloss.Yellow)
+	}
+	if f.Missing {
+		return st.Faint(true)
 	}
 	if f.Error != "" {
 		st = st.Foreground(lipgloss.Red)

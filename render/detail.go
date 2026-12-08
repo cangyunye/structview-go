@@ -50,11 +50,13 @@ func showDetail(p *Printer, res *model.ParseResult, raw bool) error {
 			}
 			n := textenc.EncodeLen(strings.TrimSpace(f.Raw), res.Encoding)
 			parsed := fmt.Sprintf("%s(%d)", shown, n)
-			if f.Error != "" && !raw {
+			if f.Missing {
+				parsed = "— 未提供"
+			} else if f.Error != "" && !raw {
 				parsed += "  ⚠ " + f.Error
 			}
 			rawVisible := ""
-			if f.Raw != "" {
+			if f.Raw != "" && !f.Missing {
 				rawVisible = field.Visible(f.Raw)
 			}
 			cells := []string{
@@ -97,6 +99,9 @@ func showDetail(p *Printer, res *model.ParseResult, raw bool) error {
 
 func valueStyle(f model.Field) lipgloss.Style {
 	st := lipgloss.NewStyle().Padding(0, 1)
+	if f.Missing {
+		return st.Faint(true)
+	}
 	if f.Error != "" {
 		return st.Foreground(lipgloss.Red)
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/cangyunye/structview-go/model"
 	"github.com/cangyunye/structview-go/spec"
+	"github.com/cangyunye/structview-go/textenc"
 )
 
 func intp(n int) *int { return &n }
@@ -123,5 +124,88 @@ func TestParseGenericDelimited(t *testing.T) {
 func TestParseFixedWithoutSpec(t *testing.T) {
 	if _, err := ParseFixed([]byte("abc\n"), nil, "utf-8"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestParseFixedWideCRLFNoTrailer(t *testing.T) {
+	s := &spec.Spec{
+		Format: "fixed", Encoding: "utf-16-be", RecordLen: 20,
+		Fields: []model.FieldDef{{Name: "A", Type: "str", Length: intp(20)}},
+	}
+	data, err := textenc.Encode("\ufeffABCDEFGHIJ\r\nKLMNOPQRST\r\n", "utf-16-be")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ParseFixed(data, s, "utf-16-be")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("warnings = %#v", res.Warnings)
+	}
+	if len(res.Records) != 2 || res.Records[0].Fields[0].Value != "ABCDEFGHIJ" {
+		t.Fatalf("records = %#v", res.Records)
+	}
+}
+
+func TestParseFixedAllowShort(t *testing.T) {
+	s := &spec.Spec{
+		Format: "fixed", Encoding: "utf-8", RecordLen: 10, AllowShort: true,
+		Fields: []model.FieldDef{
+			{Name: "A", Type: "str", Length: intp(4)},
+			{Name: "B", Type: "str", Length: intp(4)},
+			{Name: "C", Type: "str", Length: intp(2)},
+		},
+	}
+	res, err := ParseFixed([]byte("abcd\n"), s, "utf-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("warnings = %#v", res.Warnings)
+	}
+	fields := res.Records[0].Fields
+	if fields[0].Missing || !fields[1].Missing || !fields[2].Missing {
+		t.Fatalf("missing flags = %#v", fields)
+	}
+	if len(res.Notes) == 0 || !strings.Contains(res.Notes[0], "短于协议长度") {
+		t.Fatalf("notes = %#v", res.Notes)
+	}
+
+	// 截断在字段中间：仍按严格模式告警。
+	res, _ = ParseFixed([]byte("abc\n"), s, "utf-8")
+	warns := strings.Join(res.Warnings, " ")
+	if !strings.Contains(warns, "不足 4 字节") || !strings.Contains(warns, "record_len") {
+		t.Fatalf("mid-field warnings = %#v", res.Warnings)
+	}
+	if res.Records[0].Fields[0].Missing {
+		t.Fatal("partial field must not be marked missing")
+	}
+
+	// 行尾多出字节：尾料告警不受 allow_short 影响。
+	res, _ = ParseFixed([]byte("abcdefghZZZZ\n"), s, "utf-8")
+	if !strings.Contains(strings.Join(res.Warnings, " "), "尾料") {
+		t.Fatalf("overlong warnings = %#v", res.Warnings)
+	}
+}
+
+func TestParseFixedAllowShortHeader(t *testing.T) {
+	s := &spec.Spec{
+		Format: "fixed", Encoding: "utf-8", AllowShort: true,
+		Fields:       []model.FieldDef{{Name: "A", Type: "str", Length: intp(4)}},
+		HeaderFields: []model.FieldDef{{Name: "H", Type: "str", Length: intp(2)}, {Name: "HC", Type: "str", Length: intp(2)}},
+	}
+	res, err := ParseFixed([]byte("HH\nabcd\n"), s, "utf-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Header == nil || res.Header.Fields[0].Value != "HH" || !res.Header.Fields[1].Missing {
+		t.Fatalf("header = %#v", res.Header)
+	}
+	if strings.Contains(strings.Join(res.Warnings, " "), "HC") {
+		t.Fatalf("header warnings = %#v", res.Warnings)
+	}
+	if len(res.Notes) == 0 || !strings.Contains(strings.Join(res.Notes, " "), "文件头短于") {
+		t.Fatalf("notes = %#v", res.Notes)
 	}
 }

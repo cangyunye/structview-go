@@ -23,6 +23,46 @@ type Config struct {
 // DefaultSpecsDirs mirrors the Python defaults.
 var DefaultSpecsDirs = []string{"specs", ".structview/specs"}
 
+// FindBase returns the directory used to resolve .structview/config.yaml and
+// relative specs_dir/overrides paths.
+//
+// The executable's directory (and its ancestors) is checked first so a
+// portable layout — sv plus .structview/ and specs/ in the same tree — works
+// no matter which working directory the command is started from. When no such
+// layout exists (for example `go install` puts sv in GOBIN), it falls back to
+// cwd, preserving the historical behaviour. Symlinks are resolved so an sv
+// symlinked into PATH still finds its real installation directory.
+func FindBase(exePath, cwd string) string {
+	if exePath != "" {
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
+		dir := filepath.Dir(exePath)
+		for {
+			if hasProjectLayout(dir) {
+				return dir
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return cwd
+}
+
+// hasProjectLayout reports whether dir looks like a structview app/project
+// root: a config file, a specs directory, or the default .structview/specs.
+func hasProjectLayout(dir string) bool {
+	for _, rel := range []string{".structview/config.yaml", "specs", ".structview/specs"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Load reads <base>/.structview/config.yaml. A missing file is an empty
 // config; malformed YAML is an error; a non-mapping document is ignored.
 //

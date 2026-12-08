@@ -1,8 +1,11 @@
 package detect
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/cangyunye/structview-go/textenc"
 )
 
 func TestDetectFixedAndDelimited(t *testing.T) {
@@ -45,6 +48,41 @@ func TestDetectLineEndings(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("DetectLineEnding(%q) = %q want %q", tc.data, got, tc.want)
 		}
+	}
+}
+
+func TestSplitLinesCRAndWide(t *testing.T) {
+	if got := SplitLines([]byte("a\rb\r")); !reflect.DeepEqual(got, [][]byte{[]byte("a"), []byte("b")}) {
+		t.Fatalf("CR split = %#v", got)
+	}
+	body, err := textenc.Encode("\ufeff甲\r\n乙\r\n", "utf-16-be")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantA, _ := textenc.Encode("甲", "utf-16-be")
+	wantB, _ := textenc.Encode("乙", "utf-16-be")
+	if got := SplitLines(body, "utf-16-be"); !reflect.DeepEqual(got, [][]byte{wantA, wantB}) {
+		t.Fatalf("UTF-16BE split = %#v", got)
+	}
+	if code, _ := DetectLineEnding(body, "utf-16-be"); code != "dos" {
+		t.Fatalf("UTF-16BE line ending = %q", code)
+	}
+}
+
+func TestDetectWideFixedLines(t *testing.T) {
+	data, err := textenc.Encode("\ufeffABCDEFGHIJ\r\nKLMNOPQRST\r\n", "utf-16-be")
+	if err != nil {
+		t.Fatal(err)
+	}
+	det := Detect(data)
+	if det.Fmt != "fixed" {
+		t.Fatalf("fmt = %q notes=%#v", det.Fmt, det.Notes)
+	}
+	if det.LineEnding != "dos" {
+		t.Fatalf("line ending = %q", det.LineEnding)
+	}
+	if !reflect.DeepEqual(det.LineLens, []int{20, 20}) {
+		t.Fatalf("line lens = %#v", det.LineLens)
 	}
 }
 

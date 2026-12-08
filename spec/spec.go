@@ -36,6 +36,7 @@ type Spec struct {
 	Quote        *string
 	Escape       *string
 	RecordLen    int
+	AllowShort   bool
 	Match        []string
 	Fields       []model.FieldDef
 	HeaderFields []model.FieldDef
@@ -111,6 +112,14 @@ func LoadSpec(path string) (*Spec, error) {
 		s.RecordLen = v
 	}
 
+	if n := m["allow_short"]; n != nil && !isNull(n) {
+		var b bool
+		if n.Kind != yaml.ScalarNode || n.Decode(&b) != nil {
+			return nil, specErrorf("%s: allow_short 必须是 true/false", path)
+		}
+		s.AllowShort = b
+	}
+
 	if n := m["delimiter"]; n != nil && !isNull(n) {
 		s.Delimiter = pyString(n)
 	}
@@ -163,6 +172,9 @@ func LoadSpec(path string) (*Spec, error) {
 		if s.RecordLen > 0 && s.RecordLen != total {
 			s.Warnings = append(s.Warnings, fmt.Sprintf("record_len(%d) ≠ 字段 len 合计(%d)，解析以字段切分为准", s.RecordLen, total))
 		}
+	}
+	if s.AllowShort && s.Format != "fixed" {
+		s.Warnings = append(s.Warnings, "allow_short 仅对 fixed 生效，当前格式将忽略该开关")
 	}
 	if n := m["key_field"]; n != nil && truthy(n) {
 		s.KeyField = pyString(n)
