@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cangyunye/structview-go/edit"
+	"github.com/cangyunye/structview-go/open"
+	"github.com/cangyunye/structview-go/render"
 )
 
 const t2Header = "H|0001|142.00\r\n"
@@ -910,13 +914,13 @@ func TestInteractiveCommandLanguage(t *testing.T) {
 }
 
 func TestInteractiveKeyDecoder(t *testing.T) {
-	// Arrows, page keys, home/end, then plain keys, an escape that is not a
-	// sequence, and the control keys.
+	// Arrows, page keys, home/end, then plain keys, a lone Esc whose byte is
+	// handed to the key after it, and the control keys.
 	input := "\x1b[A\x1b[B\x1b[6~\x1b[5~\x1b[H\x1b[F" + " nqb3-,\r\x7f\x03\x1bQ"
 	s := &editSession{in: bufio.NewReader(strings.NewReader(input))}
 	want := []string{
 		"up", "down", "pgdn", "pgup", "home", "end",
-		"space", "n", "q", "b", "3", "-", ",", "enter", "backspace", "ctrl-c", "Q",
+		"space", "n", "q", "b", "3", "-", ",", "enter", "backspace", "ctrl-c", "esc", "Q",
 	}
 	for i, key := range want {
 		got, err := s.readKey()
@@ -927,6 +931,182 @@ func TestInteractiveKeyDecoder(t *testing.T) {
 			t.Fatalf("key %d = %q, want %q", i, got, key)
 		}
 	}
+}
+
+func TestInteractiveLoneEscape(t *testing.T) {
+	// With the key pump running an escape sequence arrives whole, while a
+	// lone Esc is followed by nothing until the next key press.
+	s := &editSession{in: bufio.NewReader(strings.NewReader("\x1b[A\x1b" + "q"))}
+	s.startPump()
+	for i, key := range []string{"up", "esc", "q"} {
+		got, err := s.readKey()
+		if err != nil || got != key {
+			t.Fatalf("key %d = %q, %v; want %q", i, got, err, key)
+		}
+	}
+
+	// An Esc that stands alone is reported once escWait has passed, without
+	// waiting for the key the user presses afterwards.
+	r, w := io.Pipe()
+	defer r.Close()
+	s = &editSession{in: bufio.NewReader(r)}
+	s.startPump()
+	go func() {
+		w.Write([]byte("\x1b"))
+		time.Sleep(4 * escWait)
+		w.Write([]byte("n"))
+		w.Close()
+	}()
+	defer w.Close()
+	start := time.Now()
+	keys, err := s.readKey()
+	if err != nil || keys != "esc" {
+		t.Fatalf("first key = %q, %v; want esc", keys, err)
+	}
+	if waited := time.Since(start); waited > 3*escWait {
+		t.Errorf("a lone Esc took %v, longer than escWait", waited)
+	}
+	if got, err := s.readKey(); err != nil || got != "n" {
+		t.Errorf("key after the lone Esc = %q, %v; want n", got, err)
+	}
+}
+
+func TestInteractiveTypedLineThroughThePump(t *testing.T) {
+	s := &editSession{in: bufio.NewReader(strings.NewReader("字段\r\nx\npartial"))}
+	s.startPump()
+	for _, want := range []string{"字段", "x", "partial", ""} {
+		got, ok := s.readTypedLine()
+		if ok != (want != "") || got != want {
+			t.Fatalf("readTypedLine() = %q, %v; want %q", got, ok, want)
+		}
+	}
+}
+
+// openFixture opens the edit fixture the way the command does.
+func openFixture(t *testing.T, specPath, dataPath string) (*open.File, *edit.Document) {
+	t.Helper()
+	f, err := open.Open(dataPath, open.Options{Proto: specPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := edit.Open(f.Data, f.Spec, f.Format, f.Encoding, f.Delimiter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, doc
+}
+
+func TestCRLFWriter(t *testing.T) {
+	on := true
+	var buf bytes.Buffer
+	w := &crlfWriter{w: &buf, raw: func() bool { return on }}
+	for _, chunk := range []string{"a\n", "b", "\n\n", "c"} {
+		if n, err := w.Write([]byte(chunk)); err != nil || n != len(chunk) {
+			t.Fatalf("Write(%q) = %d, %v", chunk, n, err)
+		}
+	}
+	if got := buf.String(); got != "a\r\nb\r\n\r\nc" {
+		t.Errorf("raw mode turned the output into %q", got)
+	}
+	buf.Reset()
+	on = false
+	w.Write([]byte("d\n"))
+	if got := buf.String(); got != "d\n" {
+		t.Errorf("the typed-line mode turned the output into %q", got)
+	}
+}
+
+// MakeRaw switches off the terminal's own "\n" -> "\r\n" conversion, so in
+// the single-key mode every line end the session writes has to carry the
+// carriage return; otherwise each line starts where the previous one ended.
+func TestEditInteractiveRawScreenEndsLinesWithCRLF(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	specPath, dataPath := setupEditFixture(t)
+	f, doc := openFixture(t, specPath, dataPath)
+	var raw, typed bytes.Buffer
+	s := newEditSession(&raw, strings.NewReader(""), f, doc, editOptions{noColor: true})
+	s.keys = &keyMode{fd: -1, raw: true}
+	s.cur = 2
+	s.show()
+	if got := raw.String(); strings.Count(got, "\n") == 0 || strings.Count(got, "\n") != strings.Count(got, "\r\n") {
+		t.Errorf("a screen drawn in raw mode has line ends other than CRLF:\n%q", got)
+	}
+	wantOutput(t, raw.String(), "── 记录 #2（行 3） ──", "31.50(4)")
+
+	s = newEditSession(&typed, strings.NewReader(""), f, doc, editOptions{noColor: true})
+	s.cur = 2
+	s.show()
+	if strings.Contains(typed.String(), "\r") {
+		t.Errorf("the typed-line mode must keep plain line ends:\n%q", typed.String())
+	}
+}
+
+// The printer recognises a terminal, and with it colour and width, only
+// through the *os.File it is given, so the session has to hand it the output
+// file itself rather than the wrapper the single-key mode writes through.
+func TestEditSessionPrinterSeesTheFileBehindTheOutput(t *testing.T) {
+	var seen io.Writer
+	old := newEditPrinter
+	newEditPrinter = func(w io.Writer, noColor bool) *render.Printer {
+		seen = w
+		return render.NewPrinter(w, noColor)
+	}
+	t.Cleanup(func() { newEditPrinter = old })
+
+	specPath, dataPath := setupEditFixture(t)
+	f, doc := openFixture(t, specPath, dataPath)
+	file, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	s := newEditSession(file, strings.NewReader(""), f, doc, editOptions{noColor: true})
+	if seen != file {
+		t.Errorf("the printer was built from %T, not from the output file", seen)
+	}
+	if _, ok := s.out.(*crlfWriter); !ok {
+		t.Errorf("the output does not go through the CRLF writer: %T", s.out)
+	}
+}
+
+func TestEditInteractiveListKeysOnATerminal(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	specPath, dataPath := setupHundredFixture(t)
+	f, doc := openFixture(t, specPath, dataPath)
+	onTerminal := func(input string, cur int) string {
+		t.Helper()
+		var out bytes.Buffer
+		s := newEditSession(&out, strings.NewReader(input), f, doc, editOptions{noColor: true})
+		s.keys = &keyMode{fd: -1, raw: true}
+		s.cur = cur
+		s.startPump()
+		s.showList()
+		if s.eof {
+			t.Fatalf("the list ran out of input on %q", input)
+		}
+		return out.String()
+	}
+
+	// n turns the page without Enter; a number is typed, corrected with
+	// Backspace, and applied with Enter.
+	out := onTerminal("n7\x7f5\r", 1)
+	wantOutput(t, out,
+		"记录列表 1-50 / 共 100 条（n 下一页，b 上一页，数字跳转，q 或 Esc 返回）",
+		"记录列表 51-100 / 共 100 条", "记录> 7", "记录 5/100（行 6）",
+	)
+	wantNoOutput(t, out, "列表> ")
+
+	// Esc returns to the record the session is on.
+	out = onTerminal("\x1b", 3)
+	wantOutput(t, out, "记录列表 1-50 / 共 100 条", "记录 3/100（行 4）")
+
+	// A number outside the file is refused and the list stays open.
+	out = onTerminal("999\r\x1b", 1)
+	wantOutput(t, out, "✗ 请输入 1-100 的记录号", "记录 1/100（行 2）")
+
+	// Esc also cancels a number that is only half typed.
+	out = onTerminal("4\x1bq", 1)
+	wantOutput(t, out, "记录列表 1-50 / 共 100 条", "记录 1/100（行 2）")
 }
 
 func TestThousands(t *testing.T) {

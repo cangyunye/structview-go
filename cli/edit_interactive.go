@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -183,18 +185,60 @@ func selectorLike(text string) bool {
 // memory until the user saves or quits. ui receives the prompts and previews;
 // it is stderr when --stdout reserves stdout for the edited content.
 func runEditInteractive(ui io.Writer, in io.Reader, f *open.File, doc *edit.Document, opts editOptions) error {
+	s := newEditSession(ui, in, f, doc, opts)
+	if canUseKeys(ui, in) && s.startKeys() {
+		defer s.stopKeys()
+	}
+	return s.run()
+}
+
+// newEditPrinter builds the printer of a session. It is a variable so a test
+// can see which writer the session lets detect the terminal.
+var newEditPrinter = render.NewPrinter
+
+func newEditSession(ui io.Writer, in io.Reader, f *open.File, doc *edit.Document, opts editOptions) *editSession {
 	s := &editSession{
-		view: render.NewEditView(ui, f.Res, opts.noColor),
-		out:  ui,
 		in:   bufio.NewReaderSize(in, 1<<20),
 		f:    f,
 		doc:  doc,
 		opts: opts,
 	}
-	if canUseKeys(ui, in) && s.startKeys() {
-		defer s.stopKeys()
+	// The printer has to be built from the file itself: it recognises a
+	// terminal, and with it colour and width, only through the *os.File it is
+	// given. The output is wrapped afterwards, because MakeRaw switches off the
+	// terminal's output processing and a bare "\n" no longer returns to column
+	// 0 while the single-key mode is on.
+	p := newEditPrinter(ui, opts.noColor)
+	s.out = &crlfWriter{w: ui, raw: func() bool { return s.keys != nil && s.keys.raw }}
+	p.W = s.out
+	s.view = render.NewEditViewWith(p, f.Res)
+	return s
+}
+
+// crlfWriter writes "\r\n" for "\n" while raw reports that the terminal is in
+// raw mode. The typed-line mode leaves line ends alone, so pipes, tests, and
+// --stdout see plain "\n".
+type crlfWriter struct {
+	w   io.Writer
+	raw func() bool
+}
+
+func (c *crlfWriter) Write(p []byte) (int, error) {
+	if !c.raw() || !bytes.ContainsRune(p, '\n') {
+		return c.w.Write(p)
 	}
-	return s.run()
+	var b bytes.Buffer
+	b.Grow(len(p) + bytes.Count(p, []byte{'\n'}))
+	for _, ch := range p {
+		if ch == '\n' {
+			b.WriteByte('\r')
+		}
+		b.WriteByte(ch)
+	}
+	if _, err := c.w.Write(b.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 type editSession struct {
@@ -208,12 +252,15 @@ type editSession struct {
 	staged    []edit.Assignment
 	stagedRes *edit.Result // the latest preview of all staged edits
 
-	cur   int      // 0 is the header, 1..N a body record, -1 the trailer
-	keys  *keyMode // single-key navigation; nil in the line-oriented mode
-	flash string   // a message that must survive a full redraw
-	saved bool
-	eof   bool
-	err   error // first output or write error; it ends the session
+	cur       int       // 0 is the header, 1..N a body record, -1 the trailer
+	keys      *keyMode  // single-key navigation; nil in the line-oriented mode
+	bytes     chan byte // key bytes from the pump; nil without the single-key mode
+	unread    byte      // the byte after a lone Esc, which belongs to the next key
+	hasUnread bool
+	flash     string // a message that must survive a full redraw
+	saved     bool
+	eof       bool
+	err       error // first output or write error; it ends the session
 }
 
 func (s *editSession) run() error {
@@ -285,6 +332,10 @@ func (s *editSession) nextKey() (command, bool) {
 			return command{kind: cmdQuit}, true
 		case "?":
 			return command{kind: cmdHelp}, true
+		case "esc":
+			// Nothing to cancel while browsing: it clears the message line.
+			s.flash = ""
+			s.show()
 		case ":":
 			line, ok := s.readLine(":")
 			if !ok {
@@ -314,7 +365,8 @@ func (s *editSession) nextKey() (command, bool) {
 }
 
 // readTarget collects a record number, range, or list keyed in raw mode. The
-// first key is already consumed; Enter applies and Backspace edits.
+// first key is already consumed; Enter applies, Backspace edits, and Esc or
+// Ctrl-C cancels.
 func (s *editSession) readTarget(first string) (string, bool) {
 	s.check(s.view.Prompt("记录> "))
 	fmt.Fprint(s.out, first)
@@ -334,7 +386,7 @@ func (s *editSession) readTarget(first string) (string, bool) {
 				buf = buf[:len(buf)-1]
 				fmt.Fprint(s.out, "\b \b")
 			}
-		case "ctrl-c":
+		case "ctrl-c", "esc":
 			fmt.Fprintln(s.out)
 			return "", true
 		default:
@@ -912,7 +964,8 @@ func (s *editSession) showPreview(op edit.Assignment, targets []edit.Target, res
 
 // --- the list ---------------------------------------------------------------
 
-// showList pages through the records and lets the user jump to one.
+// showList pages through the records and lets the user jump to one. On a
+// terminal the keys act at once; the typed-line mode reads a line per command.
 func (s *editSession) showList() {
 	records := s.doc.Res.Records
 	if len(records) == 0 {
@@ -923,17 +976,36 @@ func (s *editSession) showList() {
 	if s.cur >= 1 {
 		start = (s.cur - 1) / listPageSize * listPageSize
 	}
+	notice := ""
 	for {
 		end := min(start+listPageSize, len(records))
+		keys := "数字回车跳转，n 下一页，b 上一页，q 返回"
+		if s.keys != nil {
+			keys = "n 下一页，b 上一页，数字跳转，q 或 Esc 返回"
+		}
 		s.redraw()
-		s.plain(fmt.Sprintf("记录列表 %d-%d / 共 %s 条（数字回车跳转，n 下一页，b 上一页，q 返回）",
-			start+1, end, thousands(len(records))))
+		s.plain(fmt.Sprintf("记录列表 %d-%d / 共 %s 条（%s）",
+			start+1, end, thousands(len(records)), keys))
 		s.check(s.view.List(records[start:end], nil))
+		// The message follows the list, so the redraw does not wipe it.
+		if notice != "" {
+			s.fail(notice)
+			notice = ""
+		}
+		if s.keys != nil {
+			closed, msg := s.listKey(&start)
+			notice = msg
+			if closed {
+				return
+			}
+			continue
+		}
 		line, ok := s.readLine("列表> ")
 		if !ok {
 			return
 		}
-		switch text := strings.TrimSpace(line); {
+		text := strings.TrimSpace(line)
+		switch {
 		case text == "", strings.EqualFold(text, "n"), text == "]":
 			if end < len(records) {
 				start = end
@@ -944,16 +1016,55 @@ func (s *editSession) showList() {
 			s.show()
 			return
 		default:
-			n, err := strconv.Atoi(text)
-			if err != nil || n < 1 || n > len(records) {
-				s.fail(fmt.Sprintf("请输入 1-%d 的记录号，或回车/n 下一页、b 上一页、q 返回", len(records)))
-				continue
+			if n, err := strconv.Atoi(text); err == nil && n >= 1 && n <= len(records) {
+				s.cur = n
+				s.show()
+				return
 			}
-			s.cur = n
-			s.show()
-			return
+			notice = fmt.Sprintf("请输入 1-%d 的记录号，或回车/n 下一页、b 上一页、q 返回", len(records))
 		}
 	}
+}
+
+// listKey handles one key of the record list on a terminal. It moves start to
+// another page and reports whether the list is closed, along with a message
+// to show under the next page.
+func (s *editSession) listKey(start *int) (closed bool, notice string) {
+	records := s.doc.Res.Records
+	last := (len(records) - 1) / listPageSize * listPageSize
+	key, err := s.readKey()
+	if err != nil {
+		s.eof = true
+		return true, ""
+	}
+	switch key {
+	case "n", "space", "pgdn", "]":
+		*start = min(*start+listPageSize, last)
+	case "b", "pgup", "[":
+		*start = max(0, *start-listPageSize)
+	case "q", "esc", "ctrl-c":
+		s.show()
+		return true, ""
+	default:
+		if len(key) != 1 || key[0] < '0' || key[0] > '9' {
+			return false, ""
+		}
+		text, ok := s.readTarget(key)
+		if !ok {
+			s.eof = true
+			return true, ""
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(text))
+		switch {
+		case err == nil && n >= 1 && n <= len(records):
+			s.cur = n
+			s.show()
+			return true, ""
+		case strings.TrimSpace(text) != "":
+			return false, fmt.Sprintf("请输入 1-%d 的记录号", len(records))
+		}
+	}
+	return false, ""
 }
 
 // --- saving and quitting ----------------------------------------------------
@@ -1015,7 +1126,7 @@ func (s *editSession) help() {
 	s.plain("  PgDn / Space / ] 下一页（20 条）     PgUp / [         上一页")
 	s.plain("  g / Home         第 1 条             G / End          最后一条")
 	s.plain("  N                跳到第 N 条         0 / -1           文件头 / 文件尾")
-	s.plain("  :N               同上（命令形式）     l                记录列表")
+	s.plain("  :N               同上（命令形式）     l                记录列表（n/b 翻页，数字跳转，q 返回）")
 	s.plain("编辑")
 	s.plain("  e                编辑当前记录         e 3 / e3         直接编辑第 3 个字段")
 	s.plain("  e 交易金额        按字段名编辑         *                批量编辑全部体记录")
@@ -1062,6 +1173,7 @@ func (s *editSession) startKeys() bool {
 		return false
 	}
 	s.keys = &keyMode{fd: fd, saved: saved, raw: true}
+	s.startPump()
 	return true
 }
 
@@ -1089,9 +1201,9 @@ func (s *editSession) keysOn() {
 // "backspace", "space", "ctrl-c", "esc", "up", "down", "left", "right",
 // "home", "end", "pgup", "pgdn", "unknown".
 func (s *editSession) readKey() (string, error) {
-	b, err := s.in.ReadByte()
-	if err != nil {
-		return "", err
+	b, ok := s.readByte()
+	if !ok {
+		return "", io.EOF
 	}
 	switch b {
 	case 0x03:
@@ -1108,18 +1220,25 @@ func (s *editSession) readKey() (string, error) {
 	return string(rune(b)), nil
 }
 
-// readEscape decodes the sequence after ESC. A lone ESC is followed by the
-// next key, which is then handled normally: ESC itself is not a command.
+// escWait is how long readEscape waits for the byte after an Esc. A terminal
+// sends an escape sequence in one piece; the byte that follows a lone Esc
+// belongs to the next key press and arrives later than this.
+const escWait = 100 * time.Millisecond
+
+// readEscape decodes what follows an Esc. Without a byte within escWait, or
+// at the end of the input, the Esc is a key of its own. A byte that does not
+// start a sequence belongs to the next key and is put back for it.
 func (s *editSession) readEscape() (string, error) {
-	next, err := s.in.ReadByte()
-	if err != nil {
+	next, ok := s.readAfterEsc()
+	if !ok {
 		return "esc", nil
 	}
 	if next != '[' && next != 'O' {
-		return string(rune(next)), nil
+		s.unread, s.hasUnread = next, true
+		return "esc", nil
 	}
-	third, err := s.in.ReadByte()
-	if err != nil {
+	third, ok := s.readByte()
+	if !ok {
 		return "esc", nil
 	}
 	switch third {
@@ -1142,8 +1261,8 @@ func (s *editSession) readEscape() (string, error) {
 	// ESC [ 5~ / 6~ / 1~ / 4~ / 7~ / 8~, possibly with a modifier like 1;5A.
 	seq := []byte{third}
 	for {
-		c, err := s.in.ReadByte()
-		if err != nil {
+		c, ok := s.readByte()
+		if !ok {
 			return "esc", nil
 		}
 		if c == '~' || (c >= 'A' && c <= 'Z') {
@@ -1164,6 +1283,51 @@ func (s *editSession) readEscape() (string, error) {
 	return "unknown", nil
 }
 
+// readAfterEsc returns the byte after an Esc when one follows at once.
+func (s *editSession) readAfterEsc() (byte, bool) {
+	if s.bytes == nil {
+		return s.readByte()
+	}
+	select {
+	case b, ok := <-s.bytes:
+		return b, ok
+	case <-time.After(escWait):
+		return 0, false
+	}
+}
+
+// startPump moves the input onto a channel one byte at a time. Only then can
+// a lone Esc be told from the start of an escape sequence: readEscape waits a
+// short time for the byte that follows. From here on the pump is the only
+// reader of s.in, and every read goes through readByte.
+func (s *editSession) startPump() {
+	s.bytes = make(chan byte, 256)
+	go func() {
+		for {
+			b, err := s.in.ReadByte()
+			if err != nil {
+				close(s.bytes)
+				return
+			}
+			s.bytes <- b
+		}
+	}()
+}
+
+// readByte returns the next byte of the input, or false at its end.
+func (s *editSession) readByte() (byte, bool) {
+	if s.hasUnread {
+		s.hasUnread = false
+		return s.unread, true
+	}
+	if s.bytes == nil {
+		b, err := s.in.ReadByte()
+		return b, err == nil
+	}
+	b, ok := <-s.bytes
+	return b, ok
+}
+
 // readLine prints a prompt and returns the input without its line ending. On a
 // terminal it restores the canonical mode so the user can edit with echo. At
 // end of input it flags the session so the callers stop asking.
@@ -1171,12 +1335,38 @@ func (s *editSession) readLine(prompt string) (string, bool) {
 	s.keysOff()
 	defer s.keysOn()
 	s.check(s.view.Prompt(prompt))
-	line, err := s.in.ReadString('\n')
-	if err != nil && line == "" {
+	line, ok := s.readTypedLine()
+	if !ok {
 		s.eof = true
 		return "", false
 	}
-	return strings.TrimRight(line, "\r\n"), true
+	return line, true
+}
+
+// readTypedLine returns one line typed in the canonical mode of a terminal or
+// read from a pipe. With the key pump running the line arrives through it.
+func (s *editSession) readTypedLine() (string, bool) {
+	if s.bytes == nil {
+		line, err := s.in.ReadString('\n')
+		if err != nil && line == "" {
+			return "", false
+		}
+		return strings.TrimRight(line, "\r\n"), true
+	}
+	var line []byte
+	for {
+		b, ok := s.readByte()
+		if !ok {
+			if len(line) == 0 {
+				return "", false
+			}
+			return string(line), true
+		}
+		if b == '\n' {
+			return strings.TrimRight(string(line), "\r"), true
+		}
+		line = append(line, b)
+	}
 }
 
 // --- output helpers ---------------------------------------------------------

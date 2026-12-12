@@ -40,7 +40,15 @@ type EditView struct {
 
 // NewEditView creates a view for one parse result.
 func NewEditView(w io.Writer, res *model.ParseResult, noColor bool) *EditView {
-	return &EditView{p: NewPrinter(w, noColor), res: res}
+	return NewEditViewWith(NewPrinter(w, noColor), res)
+}
+
+// NewEditViewWith is NewEditView for a printer the caller built itself. A
+// caller that wraps its output afterwards has to build the printer from the
+// file first: NewPrinter recognises a terminal, and with it colour and
+// width, only through the *os.File it is given.
+func NewEditViewWith(p *Printer, res *model.ParseResult) *EditView {
+	return &EditView{p: p, res: res}
 }
 
 // LineEndingLabel names a line-ending code the way the summaries show it:
