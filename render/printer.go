@@ -59,6 +59,9 @@ func isTerminal(w io.Writer) bool {
 	return term.IsTerminal(int(f.Fd()))
 }
 
+// terminalWidth picks the width tables are laid out for: COLUMNS overrides
+// everything, then the terminal behind w (stdout), then stderr and stdin, so
+// `sv read f > out` still sizes for the terminal the user is looking at.
 func terminalWidth(w io.Writer) int {
 	if s := os.Getenv("COLUMNS"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
@@ -66,11 +69,23 @@ func terminalWidth(w io.Writer) int {
 		}
 	}
 	if f, ok := w.(*os.File); ok {
-		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
+		if width, ok := consoleWidth(f); ok {
+			return width
+		}
+	}
+	for _, f := range [2]*os.File{os.Stderr, os.Stdin} {
+		if width, ok := consoleWidth(f); ok {
 			return width
 		}
 	}
 	return 80
+}
+
+// consoleWidth reports the width of f when it is attached to a terminal. It
+// is a variable so tests can simulate redirected output.
+var consoleWidth = func(f *os.File) (int, bool) {
+	width, _, err := term.GetSize(int(f.Fd()))
+	return width, err == nil && width > 0
 }
 
 // Styled renders text with a lipgloss style, stripping ANSI when disabled.

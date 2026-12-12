@@ -322,3 +322,14 @@ fields:
 		}
 	}
 }
+
+func TestNoTUIEnv(t *testing.T) {
+	t.Setenv("SV_NO_TUI", "")
+	if noTUI(false) || !noTUI(true) {
+		t.Fatal("empty SV_NO_TUI must leave the choice to --no-tui")
+	}
+	t.Setenv("SV_NO_TUI", "1")
+	if !noTUI(false) {
+		t.Fatal("SV_NO_TUI must disable the interactive view")
+	}
+}

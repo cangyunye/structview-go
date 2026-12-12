@@ -106,8 +106,17 @@ func newReadCmd() *cobra.Command {
 		"修改指定记录的值：<序号>.<字段>=<值>，可重复（如 3.交易金额=20000）")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "配合 --edit：只预览修改，不写回文件")
 	cmd.Flags().BoolVar(&opts.noColor, "no-color", false, "禁用彩色输出")
-	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "禁用交互式 TUI（管道/重定向会自动禁用）")
+	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "禁用交互式 TUI（管道/重定向会自动禁用；环境变量 SV_NO_TUI 非空时同效）")
 	return cmd
+}
+
+// SV_NO_TUI stands in for --no-tui. Any non-empty value disables the viewer,
+// the same convention NO_COLOR follows.
+const envNoTUI = "SV_NO_TUI"
+
+// noTUI reports whether --no-tui or SV_NO_TUI disabled the interactive view.
+func noTUI(flag bool) bool {
+	return flag || os.Getenv(envNoTUI) != ""
 }
 
 func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordRange) error {
@@ -237,7 +246,7 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 		Raw:        opts.raw,
 		PerLine:    perLine,
 		NoColor:    opts.noColor,
-		NoTUI:      opts.noTUI,
+		NoTUI:      noTUI(opts.noTUI),
 		Data:       data,
 		ExtraLines: extra,
 	})

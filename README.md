@@ -14,7 +14,7 @@
 - **行尾**：自动识别 DOS(CRLF) / Unix(LF) / Mac(CR) / 混用；UTF-16/32 的多字节行尾按编码切分，不计入字段字节
 - **视图**：`table` / `detail` / `hex`，圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段
 - **字段别名**：spec 的 `fields` 支持 `alias`，表格/详情/`spec check` 显示 `英文名 · 中文译名`
-- **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui` 或管道输出保持静态
+- **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui`、`SV_NO_TUI` 或管道输出保持静态
 - **按序号改值**：`--edit 3.字段=值` 只改写目标行中的目标字段，保留编码/BOM/行尾；`--dry-run` 预览
 - **单静态二进制**：Linux amd64 约 7.6 MB（UPX 后约 2.2 MB）
 
@@ -99,11 +99,22 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 | `n` / `p` | — | 下/上一条记录 |
 | `q`、`Esc`、`Ctrl-C` | 退出 | 退出 |
 
-管道、重定向、`TERM=dumb` 或 `--no-tui` 时仍输出完整静态结果，适合 `less` 和脚本。交互视图使用 alt-screen；退出后会把最后一帧回显到普通 scrollback，再输出 trailer/警告。
+管道、重定向、`TERM=dumb`、`--no-tui` 或 `SV_NO_TUI` 时仍输出完整静态结果，适合 `less` 和脚本。交互视图使用 alt-screen；退出后会把最后一帧回显到普通 scrollback，再输出 trailer/警告。
 
 本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`；spec/配置从任意目录都能命中，示例中的数据文件路径按实际位置调整（或使用绝对路径）。
 
 配置/路径解析：`specs_dir`、`overrides[].spec` 相对**项目根**（可执行文件向上找到的目录）解析；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。CLI 显式参数（`-p/--proto`、输入文件路径）仍相对**当前工作目录**。
+
+### 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `SV_NO_TUI` | 非空时等同 `--no-tui`；`SV_NO_TUI= sv read …` 置空可临时恢复交互视图 |
+| `COLUMNS` | 正整数时作为表格布局宽度，优先于终端实际宽度 |
+| `NO_COLOR` / `FORCE_COLOR` | 非空时禁用 / 强制彩色输出 |
+| `TERM=dumb` | 禁用彩色与交互视图 |
+
+表格布局宽度依次取 `COLUMNS` → stdout 所在终端 → stderr → stdin → 80，所以 `sv read f > out` 重定向时仍按当前终端宽度分段。需要固定宽度用 `COLUMNS`，或用 `--per-line N` 直接指定每行字段数（`0` = 不分段）。
 
 ## 修改记录值（`--edit`）
 
