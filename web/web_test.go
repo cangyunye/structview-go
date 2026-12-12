@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -241,6 +242,132 @@ func currentVersion(t *testing.T, s *Server, path string) string {
 	var f fileOut
 	okJSON(t, s, "GET", fileQuery(path), nil, &f)
 	return f.Version
+}
+
+// --- listing ---
+
+func listQuery(path string) string {
+	return "/api/list?" + url.Values{"path": {path}}.Encode()
+}
+
+func TestListReturnsTheEntriesOfADirectory(t *testing.T) {
+	s, dataPath := setupWeb(t)
+	root := filepath.Dir(dataPath)
+	writeFile(t, root, ".hidden", "secret")
+	writeFile(t, root, filepath.Join("data", "z.txt"), "x")
+	writeFile(t, root, filepath.Join("data", "a.txt"), "yy")
+
+	var out listingOut
+	okJSON(t, s, "GET", listQuery(""), nil, &out)
+	if out.Path != root || out.Rel != "" || !out.InRoot || out.Root != root {
+		t.Errorf("listing the root: %+v", out)
+	}
+	if want := filepath.Dir(root); out.Parent != want {
+		t.Errorf("above the root the parent is %q, want the absolute %q", out.Parent, want)
+	}
+	type entry struct {
+		name string
+		dir  bool
+	}
+	var got []entry
+	for _, e := range out.Entries {
+		got = append(got, entry{e.Name, e.Dir})
+		if filepath.IsAbs(e.Path) {
+			t.Errorf("%s is inside the root but named by the absolute path %q", e.Name, e.Path)
+		}
+		if e.Dir && e.Size != 0 {
+			t.Errorf("%s is a directory with a size of %d", e.Name, e.Size)
+		}
+		if !e.Dir && e.Size == 0 {
+			t.Errorf("%s is a file without a size", e.Name)
+		}
+		if _, err := time.Parse(time.RFC3339, e.Modified); err != nil {
+			t.Errorf("%s: modified %q is not a time: %v", e.Name, e.Modified, err)
+		}
+	}
+	// Directories first, each group in name order; the dot entry is left out.
+	want := []entry{{"data", true}, {"specs", true}, {dataName, false}, {"plain.txt", false}, {fixedName, false}}
+	if !reflect.DeepEqual(got, want) || out.Total != len(want) || out.Truncated {
+		t.Errorf("entries %+v, total %d, truncated %v; want %+v", got, out.Total, out.Truncated, want)
+	}
+
+	okJSON(t, s, "GET", listQuery(filepath.Join("data", "a.txt", "..")), nil, &out)
+	if out.Rel != "data" || out.Parent != "" || len(out.Entries) != 2 || out.Entries[0].Path != filepath.Join("data", "a.txt") {
+		t.Errorf("listing data: %+v", out)
+	}
+
+	// Above the root the entries are named by absolute paths, and there is no
+	// position relative to the root any more.
+	okJSON(t, s, "GET", listQuery(".."), nil, &out)
+	if out.InRoot || out.Rel != "" || out.Parent != filepath.Dir(filepath.Dir(root)) || len(out.Entries) == 0 {
+		t.Errorf("listing above the root: %+v", out)
+	}
+	for _, e := range out.Entries {
+		// The root itself is one of the entries up there, still named "".
+		if !filepath.IsAbs(e.Path) && e.Path != "" {
+			t.Errorf("above the root %s is named %q, which is not absolute", e.Name, e.Path)
+		}
+	}
+
+	refused(t, s, "GET", listQuery(dataName), nil, http.StatusBadRequest, "不是目录")
+	refused(t, s, "GET", listQuery(filepath.Join(root, "nope")), nil, http.StatusNotFound)
+
+	page, err := static.ReadFile("static/index.html")
+	if err != nil || !strings.Contains(string(page), "/api/list") {
+		t.Errorf("the page does not ask for directory listings (%v)", err)
+	}
+}
+
+func TestListCutsOffAtItsLimit(t *testing.T) {
+	s, dataPath := setupWeb(t)
+	old := maxListEntries
+	maxListEntries = 3
+	t.Cleanup(func() { maxListEntries = old })
+	for i := 0; i < 5; i++ {
+		writeFile(t, filepath.Dir(dataPath), fmt.Sprintf("f%d.txt", i), "x")
+	}
+
+	var out listingOut
+	okJSON(t, s, "GET", listQuery(""), nil, &out)
+	// One directory and eight files sit in the root.
+	if out.Total != 9 || len(out.Entries) != 3 || !out.Truncated {
+		t.Errorf("total %d, %d entries, truncated %v; want 9, 3, true", out.Total, len(out.Entries), out.Truncated)
+	}
+	if got := []string{out.Entries[0].Name, out.Entries[1].Name, out.Entries[2].Name}; !out.Entries[0].Dir || !reflect.DeepEqual(got, []string{"specs", dataName, "f0.txt"}) {
+		t.Errorf("a cut-off listing keeps the directory and the first names: %+v", out.Entries)
+	}
+}
+
+func TestBrowserCommands(t *testing.T) {
+	old := osRelease
+	t.Cleanup(func() { osRelease = old })
+	page := "http://127.0.0.1:8765"
+
+	osRelease = func() string { return "6.6.87.2-microsoft-standard-WSL2\n" }
+	wsl, underWSL := browserCommands(page), isWSL()
+	osRelease = func() string { return "6.8.0-50-generic\n" }
+	linux, plainLinux := browserCommands(page), isWSL()
+
+	if !underWSL || plainLinux {
+		t.Errorf("isWSL() = %v under a WSL kernel, %v under a plain Linux one", underWSL, plainLinux)
+	}
+	switch runtime.GOOS {
+	case "windows":
+		if wsl[0][0] != "rundll32" || !reflect.DeepEqual(wsl, linux) {
+			t.Errorf("on Windows: %+v / %+v", wsl, linux)
+		}
+	case "darwin":
+		if wsl[0][0] != "open" || !reflect.DeepEqual(wsl, linux) {
+			t.Errorf("on macOS: %+v / %+v", wsl, linux)
+		}
+	default:
+		if want := [][]string{{"cmd.exe", "/c", "start", "", page}, {"xdg-open", page}}; !reflect.DeepEqual(wsl, want) {
+			t.Errorf("under WSL: %+v, want %+v", wsl, want)
+		}
+		if want := [][]string{{"xdg-open", page}}; !reflect.DeepEqual(linux, want) {
+			t.Errorf("on Linux: %+v, want %+v", linux, want)
+		}
+	}
 }
 
 // --- startup ---

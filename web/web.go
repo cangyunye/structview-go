@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,10 @@ const (
 	maxLinePairs = 200  // old/new line pairs returned by one preview
 	maxBody      = 4 << 20
 )
+
+// maxListEntries is the largest number of entries one directory listing
+// returns. It is a variable so the tests can exercise the cut-off.
+var maxListEntries = 2000
 
 // listen binds addr for srv. sv-web never stops its server by itself, so the
 // tests replace it to capture the http.Server and close it when done.
@@ -157,23 +162,53 @@ func prepare(args []string, stderr io.Writer) (launch, int) {
 	return l, 0
 }
 
-// openBrowser opens url in the default browser of the desktop it runs on.
-// Failing to do so is not worth stopping the server for.
+// openBrowser opens url in the default browser of the desktop the user is
+// looking at. Failing to do so is not worth stopping the server for.
 func openBrowser(u string, stderr io.Writer) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	case "darwin":
-		cmd = exec.Command("open", u)
-	default:
-		cmd = exec.Command("xdg-open", u)
-	}
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintln(stderr, "  无法自动打开浏览器，请手动访问:", u)
+	for _, argv := range browserCommands(u) {
+		if _, err := exec.LookPath(argv[0]); err != nil {
+			continue
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		if err := cmd.Start(); err != nil {
+			continue
+		}
+		go cmd.Wait()
 		return
 	}
-	go cmd.Wait()
+	fmt.Fprintln(stderr, "  无法自动打开浏览器，请手动访问:", u)
+}
+
+// browserCommands lists the commands that may open url in a browser, in the
+// order to try them.
+func browserCommands(u string) [][]string {
+	switch runtime.GOOS {
+	case "windows":
+		return [][]string{{"rundll32", "url.dll,FileProtocolHandler", u}}
+	case "darwin":
+		return [][]string{{"open", u}}
+	}
+	// WSL has no desktop of its own: the browser the user is looking at is
+	// the one on the Windows side.
+	if isWSL() {
+		return [][]string{{"cmd.exe", "/c", "start", "", u}, {"xdg-open", u}}
+	}
+	return [][]string{{"xdg-open", u}}
+}
+
+// osRelease reads the name the running kernel reports. It is a variable so
+// the tests can pretend to run under WSL.
+var osRelease = func() string {
+	data, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func isWSL() bool {
+	release := strings.ToLower(osRelease())
+	return strings.Contains(release, "microsoft") || strings.Contains(release, "wsl")
 }
 
 // Server serves the editor page and its JSON API for files on this machine.
@@ -208,6 +243,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /file", s.page)
 	mux.HandleFunc("GET /record/", s.page)
 	mux.HandleFunc("GET /api/startup", s.startup)
+	mux.HandleFunc("GET /api/list", s.list)
 	mux.HandleFunc("GET /api/file", s.file)
 	mux.HandleFunc("GET /api/record", s.record)
 	mux.HandleFunc("POST /api/preview", s.preview)
@@ -252,6 +288,115 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) startup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, startupOut{Path: s.startPath, Root: s.root})
+}
+
+// list returns the entries of a directory on the machine sv-web runs on. The
+// browser may sit somewhere else, Windows in front of WSL for one, so its own
+// file dialog cannot reach these files; the page navigates with this instead
+// of making the user type a server-side path. Like opening a file, it is not
+// limited to the root: this is a local tool. Entries named with a leading dot
+// are left out.
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	dir := strings.TrimSpace(r.URL.Query().Get("path"))
+	if dir == "" {
+		// No path names the root.
+		dir = s.root
+	} else {
+		dir = s.resolvePath(dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
+			s.fail(w, &requestError{http.StatusBadRequest, "不是目录: " + dir})
+			return
+		}
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			status = http.StatusNotFound
+		case errors.Is(err, fs.ErrPermission):
+			status = http.StatusForbidden
+		}
+		s.fail(w, &requestError{status, err.Error()})
+		return
+	}
+	out := listingOut{Path: dir, Root: s.root, Entries: []entryOut{}}
+	out.Rel, out.InRoot = s.relativeToRoot(dir)
+	if parent := filepath.Dir(dir); parent != dir {
+		out.Parent = s.listingPath(parent)
+	}
+	type row struct {
+		entry fs.DirEntry
+		dir   bool
+	}
+	var rows []row
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		isDir := e.IsDir()
+		// A link is listed by what it points to.
+		if e.Type()&fs.ModeSymlink != 0 {
+			if info, err := os.Stat(filepath.Join(dir, e.Name())); err == nil {
+				isDir = info.IsDir()
+			}
+		}
+		rows = append(rows, row{e, isDir})
+	}
+	out.Total = len(rows)
+	// os.ReadDir sorts by name; the directories go first and keep that order,
+	// so a cut-off listing still shows the way down. Only what is listed is
+	// looked at in detail, which keeps a huge directory cheap.
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].dir && !rows[j].dir })
+	if out.Truncated = len(rows) > maxListEntries; out.Truncated {
+		rows = rows[:maxListEntries]
+	}
+	for _, r := range rows {
+		out.Entries = append(out.Entries, s.entryOf(dir, r.entry, r.dir))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// entryOf describes one directory entry for a listing. isDir is what the
+// entry is, a link included; the size and time come from a stat of the entry.
+func (s *Server) entryOf(dir string, e fs.DirEntry, isDir bool) entryOut {
+	path := filepath.Join(dir, e.Name())
+	out := entryOut{Name: e.Name(), Path: s.listingPath(path), Dir: isDir}
+	info, err := e.Info()
+	if e.Type()&fs.ModeSymlink != 0 {
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		// A dangling link, or a name that went away: listed by name only.
+		return out
+	}
+	if !isDir {
+		out.Size = info.Size()
+	}
+	out.Modified = info.ModTime().Format(time.RFC3339)
+	return out
+}
+
+// relativeToRoot gives p relative to the root, and reports whether it is
+// inside the root at all.
+func (s *Server) relativeToRoot(p string) (string, bool) {
+	rel, err := filepath.Rel(s.root, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if rel == "." {
+		rel = ""
+	}
+	return rel, true
+}
+
+// listingPath is how a path is handed back to the server by the page:
+// relative to the root while inside it, absolute elsewhere.
+func (s *Server) listingPath(p string) string {
+	if rel, ok := s.relativeToRoot(p); ok {
+		return rel
+	}
+	return p
 }
 
 // load opens a file for editing the way `sv edit` does.
@@ -561,6 +706,27 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type startupOut struct {
 	Path string `json:"path"`
 	Root string `json:"root"`
+}
+
+// listingOut is the answer of the list endpoint: one directory.
+type listingOut struct {
+	Path      string     `json:"path"` // the directory, absolute on the server
+	Rel       string     `json:"rel"`  // relative to the root; empty for the root itself
+	Root      string     `json:"root"`
+	InRoot    bool       `json:"in_root"` // false once the user navigated above the root
+	Parent    string     `json:"parent"`  // the directory above; empty at the top of the file system
+	Entries   []entryOut `json:"entries"`
+	Total     int        `json:"total"`
+	Truncated bool       `json:"truncated"`
+}
+
+// entryOut is one line of a directory listing.
+type entryOut struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"` // what to send back for this entry
+	Dir      bool   `json:"dir"`
+	Size     int64  `json:"size,omitempty"`
+	Modified string `json:"modified,omitempty"`
 }
 
 type optionOut struct {

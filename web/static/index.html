@@ -45,6 +45,20 @@
   .row-label { width: 110px; color: var(--dim); }
   .nowrap { white-space: nowrap; }
   .failures { margin: 6px 0 0; padding-left: 18px; }
+  .browser { border: 1px solid var(--line); border-radius: 6px; margin: 4px 0 12px; }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 10px; background: #f1f3f5; border-bottom: 1px solid var(--line); }
+  .crumbs .sep { color: var(--dim); }
+  .crumbs .count { margin-left: auto; }
+  .crumbs button.path { font-family: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; }
+  .list-scroll { max-height: 380px; overflow-y: auto; }
+  table.files { border-collapse: collapse; width: 100%; }
+  table.files td { padding: 3px 10px; border-bottom: 1px solid #eef0f2; white-space: nowrap; }
+  table.files td.name { font-family: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; }
+  table.files td.name.dir { font-weight: 600; }
+  table.files td.size, table.files td.time { color: var(--dim); text-align: right; }
+  table.files tr.entry { cursor: pointer; }
+  table.files tr.entry:hover td { background: #e7f5f8; }
+  .empty { margin: 0; padding: 10px; color: var(--dim); }
   pre.diff { white-space: pre; overflow-x: auto; background: #f8f9fa; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0; }
   .flash { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px; border-radius: 6px; background: #fff; border: 1px solid var(--line); box-shadow: 0 2px 10px rgba(0, 0, 0, .12); display: none; max-width: 80vw; white-space: pre-wrap; }
   .flash.show { display: block; }
@@ -151,6 +165,10 @@ function renderHeader() {
 
 // ---------- open ----------
 
+// listSeq drops the answers of directory listings that arrived after the
+// user moved on to another directory.
+let listSeq = 0;
+
 function showOpen(message) {
   hideFlash();
   state.info = null;
@@ -161,22 +179,122 @@ function showOpen(message) {
   app.replaceChildren(el('div', { class: 'card' },
     el('h2', { text: '打开文件' }),
     message ? el('p', { class: 'bad', text: message }) : null,
-    el('p', { class: 'dim', text: '输入这台机器上的文件路径；按文件名自动匹配 spec，规则与 sv read 相同。' +
+    el('p', { class: 'dim', text: '文件在运行 sv-web 的那台机器上，不一定是打开浏览器的这台。在下面点开目录、点文件名即可打开；也可以直接输入路径，按文件名自动匹配 spec，规则与 sv read 相同。' +
       (state.root ? ' 相对路径相对 ' + state.root + '。' : '') }),
+    el('div', { class: 'browser', id: 'open-browser' }),
     el('div', { class: 'actions' },
       el('input', { type: 'text', id: 'open-path', class: 'mono', size: '70', placeholder: '/data/T2.333.2026.csv' }),
       el('button', { class: 'primary', text: '打开', onclick: openTyped }))));
   const input = document.getElementById('open-path');
   input.addEventListener('keydown', e => { if (e.key === 'Enter') openTyped(); });
   input.focus();
+  showDir('');
 }
 
+// openTyped opens what was typed, or browses it when it names a directory.
 async function openTyped() {
   const path = document.getElementById('open-path').value.trim();
   if (!path) return;
+  try {
+    renderDir(await api('/api/list?path=' + encodeURIComponent(path)));
+    return;
+  } catch (err) {
+    // Anything but "no such directory" is a file, or is reported once it is opened.
+    if (err.status !== 400 && err.status !== 403 && err.status !== 404) { report(err); return; }
+  }
   state.path = path;
   state.offset = 0;
   await showList();
+}
+
+function openFile(path) {
+  state.path = path;
+  state.offset = 0;
+  showList();
+}
+
+// showDir lists a directory of the machine sv-web runs on. The browser may be
+// on another machine, so its own file dialog cannot reach these files.
+async function showDir(dir) {
+  const seq = ++listSeq;
+  const box = document.getElementById('open-browser');
+  if (!box) return;
+  box.replaceChildren(el('p', { class: 'empty', text: '读取目录…' }));
+  let res;
+  try {
+    res = await api('/api/list?path=' + encodeURIComponent(dir));
+  } catch (err) {
+    if (seq !== listSeq) return;
+    box.replaceChildren(el('p', { class: 'empty bad', text: '无法列出目录：' + err.message }),
+      state.root ? el('button', { text: '回到根目录', onclick: () => showDir('') }) : null);
+    return;
+  }
+  if (seq === listSeq) renderDir(res);
+}
+
+// renderDir draws one directory: a way upwards and a breadcrumb, then the
+// entries with the directories first.
+function renderDir(res) {
+  listSeq++;
+  const box = document.getElementById('open-browser');
+  if (!box) return;
+
+  const steps = [];
+  if (res.in_root) {
+    // Inside the root every step is named relative to it; the root itself is
+    // shown by its base name, with the full path in the tooltip.
+    steps.push({ label: res.root.split(/[\\/]+/).filter(Boolean).pop() || res.root, path: '', title: res.root });
+    let walked = '';
+    for (const part of res.rel.split(/[\\/]+/).filter(Boolean)) {
+      walked = walked ? walked + '/' + part : part;
+      steps.push({ label: part, path: walked });
+    }
+  } else {
+    // Above the root the steps are the parts of the absolute path.
+    const parts = res.path.split(/[\\/]+/);
+    const drive = /^[A-Za-z]:$/.test(parts[0]);
+    let base = '';
+    let start = 0;
+    if (drive) {
+      steps.push({ label: parts[0], path: parts[0] + '\\' });
+      base = parts[0] + '\\';
+      start = 1;
+    } else {
+      steps.push({ label: '/', path: '/' });
+      base = '/';
+      start = 1;
+    }
+    for (const part of parts.slice(start)) {
+      base += part;
+      steps.push({ label: part, path: base });
+      base += drive ? '\\' : '/';
+    }
+  }
+  const up = el('button', { text: '↑ 上级', onclick: () => showDir(res.parent) });
+  up.disabled = !res.parent;
+  const crumbs = el('div', { class: 'crumbs' }, up, el('span', { class: 'sep', text: '　' }));
+  steps.forEach((step, i) => {
+    if (i) crumbs.append(el('span', { class: 'sep', text: '/' }));
+    crumbs.append(el('button', { class: 'link path', text: step.label, title: step.title || step.path, onclick: () => showDir(step.path) }));
+  });
+  crumbs.append(el('span', { class: 'count dim',
+    text: '共 ' + res.total + ' 项' + (res.truncated ? '，只列出前 ' + res.entries.length + ' 项' : '') }));
+
+  const rows = res.entries.map(e => el('tr', { class: 'entry', onclick: () => e.dir ? showDir(e.path) : openFile(e.path) },
+    el('td', { class: 'name' + (e.dir ? ' dir' : ''), text: e.dir ? e.name + '/' : e.name }),
+    el('td', { class: 'size', text: e.dir ? '—' : fileSize(e.size || 0) }),
+    el('td', { class: 'time', text: (e.modified || '').replace('T', ' ').slice(0, 16) })));
+  box.replaceChildren(crumbs,
+    rows.length ? el('div', { class: 'list-scroll' }, el('table', { class: 'files' }, el('tbody', {}, ...rows)))
+      : el('p', { class: 'empty', text: '（空目录）' }));
+}
+
+function fileSize(n) {
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + ' ' + units[i];
 }
 
 // ---------- record list ----------
