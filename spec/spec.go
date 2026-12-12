@@ -276,6 +276,12 @@ func parseFieldList(node *yaml.Node, format, path, what string, warnings *[]stri
 		}
 
 		fd := model.FieldDef{Name: name, Type: typ}
+		if n := m["alias"]; n != nil && !isNull(n) {
+			if n.Kind != yaml.ScalarNode {
+				return nil, specErrorf("%s: 字段 %s 的 alias 必须是字符串", path, name)
+			}
+			fd.Alias = strings.TrimSpace(pyString(n))
+		}
 		if format == "fixed" {
 			lenNode, ok := m["len"]
 			if !ok {

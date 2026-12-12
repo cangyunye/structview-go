@@ -19,6 +19,7 @@ type Options struct {
 	Raw        bool
 	PerLine    *int
 	NoColor    bool
+	NoTUI      bool
 	Data       []byte
 	ExtraLines []string
 }

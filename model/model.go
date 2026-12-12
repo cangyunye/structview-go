@@ -3,6 +3,7 @@ package model
 // FieldDef is one field declaration from a YAML spec or head/tail sidecar.
 type FieldDef struct {
 	Name     string
+	Alias    string // optional display alias / translated name; never used for parsing
 	Type     string
 	Length   *int
 	Fmt      string
@@ -16,6 +17,7 @@ type FieldDef struct {
 // Field is one parsed field inside a record, section, or table row.
 type Field struct {
 	Name    string
+	Alias   string // optional display alias / translated name
 	Type    string
 	Raw     string // decoded, untrimmed original chunk/cell
 	Value   string // formatted display value

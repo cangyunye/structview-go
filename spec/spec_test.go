@@ -69,6 +69,50 @@ fields:
 	}
 }
 
+func TestLoadSpecAlias(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.yaml")
+	writeFile(t, path, `format: delimited
+delimiter: "|"
+fields:
+  - {name: PROD_CD, alias: 产品代码, type: str}
+  - {name: RATE, alias: "  费率  ", type: dec, scale: 2}
+`)
+	s, err := LoadSpec(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Fields[0].Alias != "产品代码" {
+		t.Fatalf("alias = %q", s.Fields[0].Alias)
+	}
+	if s.Fields[1].Alias != "费率" {
+		t.Fatalf("alias should be trimmed, got %q", s.Fields[1].Alias)
+	}
+}
+
+func TestLoadSpecAliasMustBeScalar(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bad.yaml")
+	writeFile(t, path, "format: delimited\ndelimiter: \"|\"\nfields:\n  - {name: A, alias: {zh: 甲}, type: str}\n")
+	if _, err := LoadSpec(path); err == nil || !strings.Contains(err.Error(), "alias") {
+		t.Fatalf("expected alias scalar error, got %v", err)
+	}
+}
+
+func TestSidecarAlias(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "t.yaml")
+	writeFile(t, main, "format: delimited\ndelimiter: \"|\"\nfields:\n  - {name: A, type: str}\n")
+	writeFile(t, filepath.Join(dir, "t.head.yaml"), "fields:\n  - {name: H, alias: 头部字段, type: str}\n")
+	s, err := LoadSpec(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.HeaderFields) != 1 || s.HeaderFields[0].Alias != "头部字段" {
+		t.Fatalf("header alias not parsed: %#v", s.HeaderFields)
+	}
+}
+
 func TestLoadSpecFixedRequiresLen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.yaml")

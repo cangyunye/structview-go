@@ -54,7 +54,7 @@ func autoPerLine(p *Printer, res *model.ParseResult, raw bool) int {
 	first := res.Records[0]
 	widths := make([]int, len(first.Fields))
 	for j, f := range first.Fields {
-		w := lipgloss.Width(f.Name)
+		w := lipgloss.Width(fieldLabel(f.Name, f.Alias))
 		for _, r := range res.Records {
 			if j >= len(r.Fields) {
 				continue
@@ -78,7 +78,8 @@ func autoPerLine(p *Printer, res *model.ParseResult, raw bool) int {
 		}
 	}
 	wHash := maxIndex + 3
-	budget := p.Width - 1
+	// Two columns are used by the left and right frame.
+	budget := p.Width - 3
 	count, total := 0, wHash
 	for _, w := range widths {
 		if total+w+3 > budget && count > 0 {
@@ -94,14 +95,21 @@ func autoPerLine(p *Printer, res *model.ParseResult, raw bool) int {
 }
 
 func showBlock(p *Printer, res *model.ParseResult, raw bool, start, end int) error {
+	return p.PrintBlock(tableBlockString(p, res, raw, start, end, res.Records))
+}
+
+// tableBlockString renders one segment of fields for the given records. The
+// interactive viewer calls it with a single page so large files never render
+// all rows at once.
+func tableBlockString(p *Printer, res *model.ParseResult, raw bool, start, end int, records []model.Record) string {
 	first := res.Records[0]
 	headers := []string{"#"}
 	for _, f := range first.Fields[start:end] {
-		headers = append(headers, f.Name)
+		headers = append(headers, fieldLabel(f.Name, f.Alias))
 	}
 	var rows [][]string
 	var displayed []model.Record
-	for _, r := range res.Records {
+	for _, r := range records {
 		if start >= len(r.Fields) {
 			continue
 		}
@@ -148,19 +156,21 @@ func showBlock(p *Printer, res *model.ParseResult, raw bool, start, end int) err
 
 	tbl := table.New().
 		Border(mainBorder()).
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
+		BorderStyle(borderStyle()).
+		BorderTop(true).
+		BorderBottom(true).
+		BorderLeft(true).
+		BorderRight(true).
 		BorderHeader(true).
 		BorderColumn(true).
 		BorderRow(false).
+		Width(p.Width).
 		FitContent().
 		Wrap(false).
 		Headers(headers...).
 		Rows(rows...).
 		StyleFunc(styleFunc)
-	return p.PrintBlock(tbl.Render())
+	return tbl.Render()
 }
 
 func headerCellStyle(first model.Record, start int, raw bool, col int) lipgloss.Style {
@@ -169,8 +179,8 @@ func headerCellStyle(first model.Record, start int, raw bool, col int) lipgloss.
 		return st.Align(lipgloss.Right)
 	}
 	idx := start + col - 1
-	if !raw && idx < len(first.Fields) && isRightType(first.Fields[idx].Type) {
-		return st.Align(lipgloss.Right)
+	if idx < len(first.Fields) {
+		st = st.Align(columnAlign(first.Fields[idx].Type, raw))
 	}
 	return st
 }
@@ -184,16 +194,12 @@ func bodyCellStyle(f model.Field, raw bool, warning bool) lipgloss.Style {
 		return st.Faint(true)
 	}
 	if f.Error != "" {
-		st = st.Foreground(lipgloss.Red)
+		st = st.Foreground(lipgloss.Red).Bold(true)
 	} else if c, ok := typeColor(f.Type); ok {
 		st = st.Foreground(c)
+		if f.Type == "int" || f.Type == "dec" || f.Type == "enum" {
+			st = st.Bold(true)
+		}
 	}
-	if !raw && isRightType(f.Type) {
-		st = st.Align(lipgloss.Right)
-	}
-	return st
-}
-
-func isRightType(t string) bool {
-	return t == "int" || t == "dec"
+	return st.Align(columnAlign(f.Type, raw))
 }

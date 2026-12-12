@@ -17,6 +17,7 @@ import (
 	"github.com/cangyunye/structview-go/config"
 	"github.com/cangyunye/structview-go/decode"
 	"github.com/cangyunye/structview-go/detect"
+	"github.com/cangyunye/structview-go/edit"
 	"github.com/cangyunye/structview-go/model"
 	"github.com/cangyunye/structview-go/render"
 	"github.com/cangyunye/structview-go/spec"
@@ -30,7 +31,7 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {
@@ -77,6 +78,9 @@ type readOptions struct {
 	raw       bool
 	perLine   int
 	noColor   bool
+	noTUI     bool
+	edits     []string
+	dryRun    bool
 }
 
 func newReadCmd() *cobra.Command {
@@ -98,7 +102,11 @@ func newReadCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.raw, "raw", false, "显示原始值，不做类型格式化")
 	cmd.Flags().IntVar(&opts.perLine, "per-line", 0, "table 视图每行字段数（缺省按终端宽度自动估算；0=不分段）")
 	cmd.Flags().VarP(&records, "records", "r", "只看指定记录（如 1-5,8）")
+	cmd.Flags().StringArrayVar(&opts.edits, "edit", nil,
+		"修改指定记录的值：<序号>.<字段>=<值>，可重复（如 3.交易金额=20000）")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "配合 --edit：只预览修改，不写回文件")
 	cmd.Flags().BoolVar(&opts.noColor, "no-color", false, "禁用彩色输出")
+	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "禁用交互式 TUI（管道/重定向会自动禁用）")
 	return cmd
 }
 
@@ -112,6 +120,17 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 	case "table", "detail", "hex":
 	default:
 		return usageError{msg: fmt.Sprintf("无效的 --view: %s", opts.view)}
+	}
+
+	editReqs, err := parseEditFlags(opts.edits)
+	if err != nil {
+		return err
+	}
+	if opts.dryRun && len(editReqs) == 0 {
+		return usageError{msg: "--dry-run 需配合 --edit 使用"}
+	}
+	if len(editReqs) > 0 && path == "-" {
+		return usageError{msg: "--edit 需要文件路径，不能编辑 stdin"}
 	}
 
 	data, filename, matchName, err := readInput(path)
@@ -162,6 +181,20 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 		delimiter = det.Delimiter
 	}
 
+	if len(editReqs) > 0 {
+		er, err := edit.Apply(data, s, format, enc, delimiter, editReqs)
+		if err != nil {
+			return err
+		}
+		if err := printEditResult(path, er, opts.dryRun, opts.noColor); err != nil {
+			return err
+		}
+		if opts.dryRun || len(er.Changes) == 0 {
+			return nil
+		}
+		return writeFileAtomic(path, er.Data)
+	}
+
 	res, err := decode.Parse(data, s, format, enc, delimiter)
 	if err != nil {
 		return err
@@ -204,6 +237,7 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 		Raw:        opts.raw,
 		PerLine:    perLine,
 		NoColor:    opts.noColor,
+		NoTUI:      opts.noTUI,
 		Data:       data,
 		ExtraLines: extra,
 	})

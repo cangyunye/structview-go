@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/cangyunye/structview-go/decode"
+	"github.com/cangyunye/structview-go/edit"
 	"github.com/cangyunye/structview-go/model"
 	"github.com/cangyunye/structview-go/render"
 	"github.com/cangyunye/structview-go/spec"
@@ -25,4 +26,11 @@ func Parse(data []byte, s *spec.Spec, format, encoding, delimiter string) (*mode
 // Render writes a table, detail, or hex view.
 func Render(w io.Writer, res *model.ParseResult, opts render.Options) error {
 	return render.Show(w, res, opts)
+}
+
+// Edit rewrites body record values while preserving every byte outside the
+// targeted lines. The caller decides whether and where to write Result.Data.
+func Edit(data []byte, s *spec.Spec, format, encoding, delimiter string,
+	reqs []edit.Request) (*edit.Result, error) {
+	return edit.Apply(data, s, format, encoding, delimiter, reqs)
 }

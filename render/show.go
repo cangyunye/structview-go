@@ -2,6 +2,9 @@ package render
 
 import (
 	"io"
+	"os"
+
+	"golang.org/x/term"
 
 	"github.com/cangyunye/structview-go/model"
 )
@@ -30,10 +33,30 @@ func Show(w io.Writer, res *model.ParseResult, opts Options) error {
 			return err
 		}
 	case opts.View == "detail":
+		if canRunTUI(w, res, opts) {
+			if body, err := runTUI(p, res, opts); err == nil {
+				if body != "" {
+					if err := p.PrintBlock(body); err != nil {
+						return err
+					}
+				}
+				break
+			}
+		}
 		if err := showDetail(p, res, opts.Raw); err != nil {
 			return err
 		}
 	default:
+		if canRunTUI(w, res, opts) {
+			if body, err := runTUI(p, res, opts); err == nil {
+				if body != "" {
+					if err := p.PrintBlock(body); err != nil {
+						return err
+					}
+				}
+				break
+			}
+		}
 		if err := showTable(p, res, opts.Raw, opts.PerLine); err != nil {
 			return err
 		}
@@ -44,4 +67,24 @@ func Show(w io.Writer, res *model.ParseResult, opts Options) error {
 		}
 	}
 	return showWarnings(p, res.Warnings)
+}
+
+// canRunTUI enables the interactive viewer only for a real terminal on both
+// ends. Pipes, redirects, test buffers, TERM=dumb, and --no-tui keep the
+// existing static output.
+func canRunTUI(w io.Writer, res *model.ParseResult, opts Options) bool {
+	if opts.NoTUI || len(res.Records) == 0 {
+		return false
+	}
+	if opts.View != "table" && opts.View != "detail" {
+		return false
+	}
+	if os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	f, ok := w.(*os.File)
+	if !ok || !term.IsTerminal(int(f.Fd())) {
+		return false
+	}
+	return term.IsTerminal(int(os.Stdin.Fd()))
 }

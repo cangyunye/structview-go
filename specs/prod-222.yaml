@@ -7,8 +7,8 @@ encoding: gbk
 format: fixed
 record_len: 44
 fields:
-  - {name: PROD_CD, len: 8,  type: str}
-  - {name: PROD_NM, len: 20, type: str}
-  - {name: RATE,    len: 7,  type: dec, scale: 5}
-  - {name: EFF_DT,  len: 8,  type: date, fmt: "%Y%m%d"}
-  - {name: ST,      len: 1,  type: enum, map: {"1": 正常, "0": 停售}}
+  - {name: PROD_CD, alias: 产品代码, len: 8,  type: str}
+  - {name: PROD_NM, alias: 产品名称, len: 20, type: str}
+  - {name: RATE,    alias: 费率,     len: 7,  type: dec, scale: 5}
+  - {name: EFF_DT,  alias: 生效日期, len: 8,  type: date, fmt: "%Y%m%d"}
+  - {name: ST,      alias: 状态,     len: 1,  type: enum, map: {"1": 正常, "0": 停售}}

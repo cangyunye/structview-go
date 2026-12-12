@@ -12,10 +12,14 @@ import (
 
 // FieldsTable renders the field declaration table used by `sv spec check`.
 func FieldsTable(p *Printer, fields []model.FieldDef) error {
-	headers := []string{"#", "name", "type", "len", "fmt", "scale", "map", "sample"}
+	headers := []string{"#", "name", "alias", "type", "len", "fmt", "scale", "map", "sample"}
 	rows := make([][]string, 0, len(fields))
 	styles := make([][]lipgloss.Style, 0, len(fields))
 	for i, fd := range fields {
+		alias := fd.Alias
+		if alias == "" {
+			alias = "—"
+		}
 		length := "—"
 		if fd.Length != nil {
 			length = fmt.Sprint(*fd.Length)
@@ -34,11 +38,12 @@ func FieldsTable(p *Printer, fields []model.FieldDef) error {
 			sample = strings.Join(fd.Sample, ", ")
 		}
 		rows = append(rows, []string{
-			fmt.Sprint(i + 1), fd.Name, fd.Type, length, fmtStr, scale, mapStr, sample,
+			fmt.Sprint(i + 1), fd.Name, alias, fd.Type, length, fmtStr, scale, mapStr, sample,
 		})
 		styles = append(styles, []lipgloss.Style{
 			lipgloss.NewStyle().Padding(0, 1).Faint(true).Align(lipgloss.Right),
 			lipgloss.NewStyle().Padding(0, 1).Bold(true),
+			baseCell,
 			baseCell,
 			baseCell.Align(lipgloss.Right),
 			baseCell,
@@ -49,9 +54,9 @@ func FieldsTable(p *Printer, fields []model.FieldDef) error {
 	}
 	headerStyles := sectionHeaderStyles(len(headers))
 	headerStyles[0] = baseHeaderCell.Align(lipgloss.Right)
-	headerStyles[3] = baseHeaderCell.Align(lipgloss.Right)
-	headerStyles[5] = baseHeaderCell.Align(lipgloss.Right)
-	return simpleTable(p, headers, rows, headerStyles, styles)
+	headerStyles[4] = baseHeaderCell.Align(lipgloss.Right)
+	headerStyles[6] = baseHeaderCell.Align(lipgloss.Right)
+	return boxedTable(p, headers, rows, headerStyles, styles, true)
 }
 
 func formatEnumMap(fd model.FieldDef) string {

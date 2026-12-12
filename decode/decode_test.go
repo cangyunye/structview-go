@@ -40,6 +40,41 @@ func TestParseFixed(t *testing.T) {
 	}
 }
 
+func TestAliasPropagates(t *testing.T) {
+	fixed := &spec.Spec{
+		Name: "P", Format: "fixed", Encoding: "utf-8",
+		Fields: []model.FieldDef{{Name: "CODE", Alias: "代码", Type: "str", Length: intp(4)}},
+	}
+	res, err := ParseFixed([]byte("ABCD\n"), fixed, "utf-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Records[0].Fields[0].Alias; got != "代码" {
+		t.Fatalf("fixed alias = %q", got)
+	}
+
+	quote := `"`
+	delimited := &spec.Spec{
+		Format: "delimited", Encoding: "utf-8", Delimiter: "|", Quote: &quote,
+		Fields:       []model.FieldDef{{Name: "A", Alias: "甲", Type: "str"}},
+		HeaderFields: []model.FieldDef{{Name: "H", Alias: "头", Type: "str"}},
+		TailFields:   []model.FieldDef{{Name: "T", Alias: "尾", Type: "str"}},
+	}
+	res, err = ParseDelimited([]byte("h|1\na|2\nt|3\n"), delimited, "utf-8", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Header.Fields[0].Alias; got != "头" {
+		t.Fatalf("header alias = %q", got)
+	}
+	if got := res.Records[0].Fields[0].Alias; got != "甲" {
+		t.Fatalf("record alias = %q", got)
+	}
+	if got := res.Trailer.Fields[0].Alias; got != "尾" {
+		t.Fatalf("trailer alias = %q", got)
+	}
+}
+
 func TestParseFixedTrailingBytesAndShortField(t *testing.T) {
 	s := &spec.Spec{
 		Format: "fixed", Encoding: "utf-8",
@@ -207,5 +242,32 @@ func TestParseFixedAllowShortHeader(t *testing.T) {
 	}
 	if len(res.Notes) == 0 || !strings.Contains(strings.Join(res.Notes, " "), "文件头短于") {
 		t.Fatalf("notes = %#v", res.Notes)
+	}
+}
+
+func TestSplitCSVSpans(t *testing.T) {
+	line := `a|"x|y"|"q""q"|`
+	spans := SplitCSVSpans(line, "|", `"`, "")
+	want := []string{"a", "x|y", `q"q`, ""}
+	if len(spans) != len(want) {
+		t.Fatalf("spans = %#v", spans)
+	}
+	for i, w := range want {
+		if spans[i].Value != w {
+			t.Fatalf("span %d value = %q, want %q", i, spans[i].Value, w)
+		}
+	}
+	if spans[0].Quoted || !spans[1].Quoted || !spans[2].Quoted || spans[3].Quoted {
+		t.Fatalf("quoted flags = %#v", spans)
+	}
+	// Splicing just the quoted cell leaves every other byte untouched.
+	got := line[:spans[1].Start] + `"new|val"` + line[spans[1].End:]
+	if got != `a|"new|val"|"q""q"|` {
+		t.Fatalf("spliced = %q", got)
+	}
+	// Multi-char delimiter and disabled quoting use plain spans.
+	plain := SplitCSVSpans("a::b::c", "::", `"`, "")
+	if len(plain) != 3 || plain[1].Value != "b" {
+		t.Fatalf("plain spans = %#v", plain)
 	}
 }

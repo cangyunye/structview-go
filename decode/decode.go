@@ -183,7 +183,7 @@ func parseFixedLine(line []byte, defs []model.FieldDef, encoding string, lineNo 
 		offset := pos
 		lenCopy := length
 		out = append(out, model.Field{
-			Name: fd.Name, Type: fd.Type, Raw: text, Value: value, Error: errMsg,
+			Name: fd.Name, Alias: fd.Alias, Type: fd.Type, Raw: text, Value: value, Error: errMsg,
 			Offset: &offset, Length: &lenCopy, Scale: fd.Scale, Missing: missing,
 		})
 		pos += length
@@ -319,7 +319,7 @@ func ParseDelimited(data []byte, s *spec.Spec, encoding, delimiter string) (*mod
 				fd := s.Fields[j]
 				value, errMsg := field.FormatValue(fd, cell)
 				fields = append(fields, model.Field{
-					Name: name, Type: fd.Type, Raw: cell, Value: value, Error: errMsg, Scale: fd.Scale,
+					Name: name, Alias: fd.Alias, Type: fd.Type, Raw: cell, Value: value, Error: errMsg, Scale: fd.Scale,
 				})
 			} else {
 				fields = append(fields, model.Field{
@@ -360,7 +360,7 @@ func parseDelimitedSection(entry detect.TextLine, defs []model.FieldDef, delim, 
 		}
 		value, errMsg := field.FormatValue(fd, cell)
 		fields = append(fields, model.Field{
-			Name: fd.Name, Type: fd.Type, Raw: cell, Value: value, Error: errMsg, Scale: fd.Scale,
+			Name: fd.Name, Alias: fd.Alias, Type: fd.Type, Raw: cell, Value: value, Error: errMsg, Scale: fd.Scale,
 		})
 	}
 	if len(cells) != len(defs) {
@@ -369,15 +369,28 @@ func parseDelimitedSection(entry detect.TextLine, defs []model.FieldDef, delim, 
 	return &model.Section{Title: title, Fields: fields}
 }
 
-// splitCSVLine implements the Python csv.reader subset: single-character
+// CellSpan describes one delimited cell: the byte range of its full token in
+// the line (quotes included), whether the token started with a quote, and the
+// decoded value after quote/escape processing. Start/End are half-open byte
+// offsets, so callers can splice exactly one cell and leave every other byte
+// of the line untouched.
+type CellSpan struct {
+	Start  int
+	End    int
+	Quoted bool
+	Value  string
+}
+
+// SplitCSVSpans implements the Python csv.reader subset: single-character
 // delimiter with optional quote/escape and doubled-quote escaping. Multi-char
-// delimiters or disabled quoting fall back to plain split.
-func splitCSVLine(line, delim, quote, escape string) []string {
+// delimiters or disabled quoting fall back to plain split. Unclosed quotes
+// also fall back to plain split, mirroring splitCSVLine.
+func SplitCSVSpans(line, delim, quote, escape string) []CellSpan {
 	dRunes := []rune(delim)
 	qRunes := []rune(quote)
 	eRunes := []rune(escape)
 	if delim == "" || len(dRunes) != 1 || quote == "" || len(qRunes) != 1 {
-		return strings.Split(line, delim)
+		return plainSpans(line, delim)
 	}
 	var d, q rune = dRunes[0], qRunes[0]
 	var e rune
@@ -385,28 +398,43 @@ func splitCSVLine(line, delim, quote, escape string) []string {
 	if hasEscape {
 		e = eRunes[0]
 	}
-	runes := []rune(line)
-	var fields []string
+
+	type runePos struct {
+		r          rune
+		start, end int
+	}
+	var rs []runePos
+	for i := 0; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		rs = append(rs, runePos{r: r, start: i, end: i + size})
+		i += size
+	}
+
+	var spans []CellSpan
 	var b strings.Builder
 	inQuotes := false
+	quoted := false
 	fieldStarted := false
-	flush := func() {
-		fields = append(fields, b.String())
+	fieldStart := 0
+	flush := func(end int) {
+		spans = append(spans, CellSpan{Start: fieldStart, End: end, Quoted: quoted, Value: b.String()})
 		b.Reset()
+		quoted = false
 		fieldStarted = false
 	}
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
+	for i := 0; i < len(rs); i++ {
+		rp := rs[i]
+		r := rp.r
 		if inQuotes {
 			if hasEscape && r == e {
-				if i+1 < len(runes) {
+				if i+1 < len(rs) {
 					i++
-					b.WriteRune(runes[i])
+					b.WriteRune(rs[i].r)
 				}
 				continue
 			}
 			if r == q {
-				if i+1 < len(runes) && runes[i+1] == q {
+				if i+1 < len(rs) && rs[i+1].r == q {
 					b.WriteRune(q)
 					i++
 					continue
@@ -419,11 +447,13 @@ func splitCSVLine(line, delim, quote, escape string) []string {
 		}
 		if r == q && !fieldStarted && b.Len() == 0 {
 			inQuotes = true
+			quoted = true
 			fieldStarted = true
 			continue
 		}
 		if r == d {
-			flush()
+			flush(rp.start)
+			fieldStart = rp.end
 			continue
 		}
 		b.WriteRune(r)
@@ -432,9 +462,47 @@ func splitCSVLine(line, delim, quote, escape string) []string {
 	if inQuotes {
 		// Python's csv.reader raises on an unclosed quote; _split_line falls
 		// back to plain split in that case.
-		return strings.Split(line, delim)
+		return plainSpans(line, delim)
 	}
-	flush()
+	flush(len(line))
+	return spans
+}
+
+// plainSpans splits on a literal delimiter, matching strings.Split including
+// its empty-cell and empty-delimiter behavior.
+func plainSpans(line, delim string) []CellSpan {
+	if delim == "" {
+		if line == "" {
+			return nil
+		}
+		var out []CellSpan
+		for i := 0; i < len(line); {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			out = append(out, CellSpan{Start: i, End: i + size, Value: string(r)})
+			i += size
+		}
+		return out
+	}
+	var out []CellSpan
+	start := 0
+	for {
+		i := strings.Index(line[start:], delim)
+		if i < 0 {
+			out = append(out, CellSpan{Start: start, End: len(line), Value: line[start:]})
+			return out
+		}
+		end := start + i
+		out = append(out, CellSpan{Start: start, End: end, Value: line[start:end]})
+		start = end + len(delim)
+	}
+}
+
+func splitCSVLine(line, delim, quote, escape string) []string {
+	spans := SplitCSVSpans(line, delim, quote, escape)
+	fields := make([]string, len(spans))
+	for i, sp := range spans {
+		fields[i] = sp.Value
+	}
 	return fields
 }
 

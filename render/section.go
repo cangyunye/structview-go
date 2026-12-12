@@ -20,17 +20,9 @@ func showSection(p *Printer, sec *model.Section) error {
 		} else if f.Error != "" {
 			value += "  ⚠ " + f.Error
 		}
-		rows = append(rows, []string{f.Name, value})
+		rows = append(rows, []string{fieldLabel(f.Name, f.Alias), value})
 		nameStyle := lipgloss.NewStyle().Padding(0, 1).Bold(true)
-		valStyle := lipgloss.NewStyle().Padding(0, 1)
-		if f.Missing {
-			valStyle = valStyle.Faint(true)
-		} else if f.Error != "" {
-			valStyle = valStyle.Foreground(lipgloss.Red)
-		} else if c, ok := typeColor(f.Type); ok {
-			valStyle = valStyle.Foreground(c)
-		}
-		styles = append(styles, []lipgloss.Style{nameStyle, valStyle})
+		styles = append(styles, []lipgloss.Style{nameStyle, valueStyle(f)})
 	}
-	return simpleTable(p, []string{"字段", "值"}, rows, sectionHeaderStyles(2), styles)
+	return boxedTable(p, []string{"字段", "值"}, rows, sectionHeaderStyles(2), styles, true)
 }

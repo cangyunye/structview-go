@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/cangyunye/structview-go/model"
 )
 
@@ -127,6 +129,138 @@ func TestTableNoRecords(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "（无记录）") {
 		t.Fatalf("missing empty marker: %s", buf.String())
+	}
+}
+
+func TestTableFullBoxAliasAndAlignment(t *testing.T) {
+	t.Setenv("COLUMNS", "80")
+	res := &model.ParseResult{
+		Fmt: "delimited", Encoding: "utf-8", Delimiter: "|", SpecName: "demo",
+		Records: []model.Record{{
+			Index: 1, LineNo: 1,
+			Fields: []model.Field{
+				{Name: "NAME", Alias: "名称", Type: "str", Raw: "foo", Value: "foo"},
+				{Name: "RATE", Alias: "费率", Type: "dec", Raw: "1250", Value: "12.50"},
+			},
+		}},
+	}
+	var buf bytes.Buffer
+	if err := Show(&buf, res, Options{Filename: "demo.csv", View: "table", NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"╭", "┬", "┼", "┴", "╯", "│", "NAME · 名称", "RATE · 费率"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	var header, body string
+	for _, line := range lines {
+		switch {
+		case strings.Contains(line, "RATE · 费率"):
+			header = line
+		case strings.Contains(line, "12.50"):
+			body = line
+		}
+	}
+	if header == "" || body == "" {
+		t.Fatalf("missing header/body line:\n%s", out)
+	}
+	hw, bw := boxedCellWidths(header), boxedCellWidths(body)
+	if len(hw) != len(bw) {
+		t.Fatalf("cell count differs: header=%v body=%v", hw, bw)
+	}
+	for i := range hw {
+		if hw[i] != bw[i] {
+			t.Fatalf("column %d width differs: header=%v body=%v\n%s", i, hw, bw, out)
+		}
+	}
+	for _, line := range lines {
+		if w := lipgloss.Width(line); w > 80 {
+			t.Fatalf("line wider than terminal (%d): %q", w, line)
+		}
+	}
+}
+
+// boxedCellWidths returns the display width of each cell between the outer
+// frame glyphs, which proves header and body columns occupy the same width.
+func boxedCellWidths(line string) []int {
+	parts := strings.Split(line, "│")
+	if len(parts) < 3 {
+		return nil
+	}
+	out := make([]int, 0, len(parts)-2)
+	for _, p := range parts[1 : len(parts)-1] {
+		out = append(out, lipgloss.Width(p))
+	}
+	return out
+}
+
+func TestDetailFullBoxAndAlias(t *testing.T) {
+	t.Setenv("COLUMNS", "120")
+	off, length, scale := 8, 7, 5
+	res := &model.ParseResult{
+		Fmt: "fixed", Encoding: "gbk", SpecName: "P",
+		Records: []model.Record{{
+			Index: 1, LineNo: 1,
+			Fields: []model.Field{{
+				Name: "RATE", Alias: "费率", Type: "dec", Raw: "0025000", Value: "0.25000",
+				Offset: &off, Length: &length, Scale: &scale,
+			}},
+		}},
+	}
+	var buf bytes.Buffer
+	if err := Show(&buf, res, Options{Filename: "p.txt", View: "detail", NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"╭", "┬", "┼", "┴", "╯", "RATE · 费率", "dec(7,5)", "[8,15)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestTableWidthCapped(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	long := strings.Repeat("x", 200)
+	res := &model.ParseResult{
+		Fmt: "delimited", Encoding: "utf-8", Delimiter: "|",
+		Records: []model.Record{{
+			Index: 1, LineNo: 1,
+			Fields: []model.Field{{Name: "LONG", Type: "str", Raw: long, Value: long}},
+		}},
+	}
+	var buf bytes.Buffer
+	if err := Show(&buf, res, Options{Filename: "x.csv", View: "table", NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if !strings.HasPrefix(line, "╭") && !strings.HasPrefix(line, "│") &&
+			!strings.HasPrefix(line, "├") && !strings.HasPrefix(line, "╰") {
+			continue
+		}
+		if w := lipgloss.Width(line); w > 40 {
+			t.Fatalf("table line wider than 40 (%d): %q", w, line)
+		}
+	}
+	if !strings.Contains(out, "…") {
+		t.Fatalf("expected truncation marker:\n%s", out)
+	}
+}
+
+func TestFieldsTableAlias(t *testing.T) {
+	var buf bytes.Buffer
+	p := NewPrinter(&buf, true)
+	p.Width = 100
+	if err := FieldsTable(p, []model.FieldDef{{Name: "A", Alias: "甲", Type: "str"}}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "alias") || !strings.Contains(out, "甲") || !strings.Contains(out, "╭") {
+		t.Fatalf("alias column missing:\n%s", out)
 	}
 }
 
