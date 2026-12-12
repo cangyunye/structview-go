@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -122,7 +123,7 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out) != "sv 0.3.0" {
+	if strings.TrimSpace(out) != "sv 0.4.0" {
 		t.Fatalf("version output = %q", out)
 	}
 }
@@ -190,93 +191,31 @@ func TestSpecCheckAllowShort(t *testing.T) {
 	}
 }
 
-func TestReadEditDelimited(t *testing.T) {
+// read is read-only since editing moved to `sv edit`.
+func TestReadHasNoEditFlags(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	specPath, dataPath := setupReadFixture(t)
-	out, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "2.交易金额=300.00", "--no-color")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"✓ 已修改", "200.00 → 300.00", "仅改写 1 行"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
+	before, _ := os.ReadFile(dataPath)
+	for _, flag := range []string{"--edit", "--dry-run"} {
+		_, err := capture(t, "read", dataPath, "-p", specPath, flag, "1.交易金额=1", "--no-color")
+		if !errors.Is(err, errFlag) {
+			t.Fatalf("read %s: err = %v, want a usage error", flag, err)
 		}
 	}
-	data, err := os.ReadFile(dataPath)
+	out, err := capture(t, "read", dataPath, "-p", specPath, "--no-color")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "M1|20260101|10050\nM22|20260102|30000\n" {
-		t.Fatalf("file = %q", data)
+	for _, want := range []string{"T1 ·", "2026-01-01", "100.50", "2026-01-02"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in read output:\n%s", want, out)
+		}
 	}
-}
-
-func TestReadEditDryRunAndNoOp(t *testing.T) {
-	specPath, dataPath := setupReadFixture(t)
-	before, _ := os.ReadFile(dataPath)
-	out, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "1.交易金额=999.00", "--dry-run", "--no-color")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "预演（未写入）") {
-		t.Fatalf("missing dry-run label:\n%s", out)
+	if strings.Contains(out, "已修改") {
+		t.Fatalf("read reported a modification:\n%s", out)
 	}
 	if after, _ := os.ReadFile(dataPath); string(after) != string(before) {
-		t.Fatalf("dry-run modified file: %q", after)
-	}
-
-	out, err = capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "1.交易金额=100.50", "--no-color")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "已是 100.50，未改动") || !strings.Contains(out, "文件未改动") {
-		t.Fatalf("unexpected no-op output:\n%s", out)
-	}
-	if after, _ := os.ReadFile(dataPath); string(after) != string(before) {
-		t.Fatalf("no-op modified file: %q", after)
-	}
-}
-
-func TestReadEditFixed(t *testing.T) {
-	specPath, dataPath := writeFixedShortFixture(t)
-	out, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "1.A=xy", "--no-color")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "✓ 已修改") {
-		t.Fatalf("unexpected output:\n%s", out)
-	}
-	data, _ := os.ReadFile(dataPath)
-	if string(data) != "xy  \n" {
-		t.Fatalf("file = %q", data)
-	}
-	if _, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "1.B=x", "--no-color"); err == nil {
-		t.Fatal("expected missing-field error")
-	}
-}
-
-func TestReadEditFlagErrors(t *testing.T) {
-	specPath, dataPath := setupReadFixture(t)
-	if _, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "bad", "--no-color"); err == nil {
-		t.Fatal("expected edit syntax error")
-	}
-	if _, err := capture(t, "read", dataPath, "-p", specPath,
-		"--dry-run", "--no-color"); err == nil {
-		t.Fatal("expected dry-run without edit error")
-	}
-	if _, err := capture(t, "read", "-", "-p", specPath,
-		"--edit", "1.交易金额=1", "--no-color"); err == nil {
-		t.Fatal("expected stdin edit error")
-	}
-	if _, err := capture(t, "read", dataPath, "-p", specPath,
-		"--edit", "9.交易金额=1", "--no-color"); err == nil {
-		t.Fatal("expected record-range error")
+		t.Fatalf("read modified file: %q", after)
 	}
 }
 

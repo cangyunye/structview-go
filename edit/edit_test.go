@@ -293,6 +293,21 @@ func TestProtocolRawConversions(t *testing.T) {
 	if got, err := protocolRaw(enum, "01"); err != nil || got != "01" {
 		t.Fatalf("enum key = %q, %v", got, err)
 	}
+	// A value outside the map is refused, and the error lists the options.
+	if _, err := protocolRaw(enum, "02"); err == nil || !strings.Contains(err.Error(), "00=成功、01=失败") {
+		t.Fatalf("unknown enum value: %v, want it refused with the options", err)
+	}
+	twin := model.FieldDef{Name: "ST", Type: "enum", Map: map[string]string{"A": "同", "B": "同"}}
+	if _, err := protocolRaw(twin, "同"); err == nil || !strings.Contains(err.Error(), "多个键") {
+		t.Fatalf("ambiguous label: %v, want it refused", err)
+	}
+	if keys := EnumKeys(model.FieldDef{Type: "enum", Map: map[string]string{"b": "B", "a": "A"}}); len(keys) != 2 || keys[0] != "a" || keys[1] != "b" {
+		t.Fatalf("unordered map keys = %v, want sorted", keys)
+	}
+	// An enum without a map has nothing to check against.
+	if got, err := protocolRaw(model.FieldDef{Name: "ST", Type: "enum"}, "02"); err != nil || got != "02" {
+		t.Fatalf("mapless enum = %q, %v", got, err)
+	}
 	hexfd := model.FieldDef{Name: "H", Type: "hex"}
 	if got, err := protocolRaw(hexfd, "aa bb"); err != nil || got != "AABB" {
 		t.Fatalf("hex = %q, %v", got, err)

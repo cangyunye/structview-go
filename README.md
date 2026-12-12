@@ -15,16 +15,18 @@
 - **视图**：`table` / `detail` / `hex`，圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段
 - **字段别名**：spec 的 `fields` 支持 `alias`，表格/详情/`spec check` 显示 `英文名 · 中文译名`
 - **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui`、`SV_NO_TUI` 或管道输出保持静态
-- **按序号改值**：`--edit 3.字段=值` 只改写目标行中的目标字段，保留编码/BOM/行尾；`--dry-run` 预览
-- **单静态二进制**：Linux amd64 约 7.6 MB（UPX 后约 2.2 MB）
+- **改值（`sv edit`）**：jq 风格表达式 `'#3.交易金额=200.00'`；`#1-5` / `#1,3` / `#*` 批量，`#0` / `#-1` 改文件头/尾；先全量校验、全有或全无，再原子写回，只动目标字段的字节，编码/BOM/行尾不变；`--dry-run`、交互模式、`--json`
+- **`sv-web`**：独立二进制，在本机浏览器里按表单改值，逐字段校验、预览后写回
+- **单静态二进制**：Linux amd64 约 8.3 MB（UPX 后约 2.3 MB）
 
 ## 安装
 
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.3.0_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.4.0_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
+sudo install -m 0755 sv-web /usr/local/bin/sv-web   # 可选：浏览器编辑器
 ```
 
 ### 发布平台
@@ -41,6 +43,7 @@ UPX 5.x 不支持 macOS；`--force-macos` 生成的 arm64 二进制会崩溃，�
 
 ```bash
 go install github.com/cangyunye/structview-go/cmd/sv@latest
+go install github.com/cangyunye/structview-go/cmd/sv-web@latest   # 可选
 ```
 
 > `sv` 与 runit 的 `/usr/bin/sv` 同名。若 `command -v sv` 指向 runit，可把二进制重命名为 `structview` 使用。
@@ -51,8 +54,9 @@ go install github.com/cangyunye/structview-go/cmd/sv@latest
 
 ```bash
 make build          # -> bin/sv
+make build-web      # -> bin/sv-web（独立二进制；sv 本体不引入 net/http）
 make test
-make cross          # Linux amd64/arm64 静态二进制
+make cross          # Linux amd64/arm64 静态二进制（sv 与 sv-web）
 make size
 ```
 
@@ -61,6 +65,8 @@ make size
 ```bash
 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
   -ldflags="-s -w -buildid=" -o bin/sv ./cmd/sv
+CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags="-s -w -buildid=" -o bin/sv-web ./cmd/sv-web
 ```
 
 可选压缩（Linux/Windows 二进制）：
@@ -80,8 +86,8 @@ sv read samples/data/T1.111.2020.csv
 sv read samples/data/T2.333.2026.csv
 sv read samples/data/prod.222.2026.txt -t detail
 sv read samples/data/T1.111.2020.csv -r 2-3
-sv read samples/data/T1.111.2020.csv --edit 2.交易金额=20000 --dry-run
-sv read samples/data/T1.111.2020.csv --edit 2.交易金额=200.00
+sv edit samples/data/T2.333.2026.csv --dry-run '#2.交易金额 = 100.00'   # 只预览
+sv edit samples/data/T1.111.2020.csv '#*.状态 = "00"'                   # 批量写回
 sv spec check specs/t1-111.yaml
 sv detect samples/data/unknown.dat
 cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
@@ -116,24 +122,230 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 
 表格布局宽度依次取 `COLUMNS` → stdout 所在终端 → stderr → stdin → 80，所以 `sv read f > out` 重定向时仍按当前终端宽度分段。需要固定宽度用 `COLUMNS`，或用 `--per-line N` 直接指定每行字段数（`0` = 不分段）。
 
-## 修改记录值（`--edit`）
+## 修改记录值（`sv edit`）
 
-`read` 支持 `--edit <序号>.<字段>=<值>`，按表格 `#` 列的体记录序号直接改写文件；可重复指定多个字段：
+`sv edit` 用 jq 风格的表达式改写字段值，默认原子写回原文件。`sv read` 只读，不再接受 `--edit`。
 
 ```bash
-sv read samples/data/T1.111.2020.csv --edit 2.交易金额=20000 --dry-run  # 只预览
-sv read samples/data/T1.111.2020.csv --edit 2.交易金额=200.00          # 写回
-sv read samples/data/prod.222.2026.txt --edit 1.RATE=0.5 --edit 3.ST=停售
+sv edit <file> ['#<记录>.<字段>=<值>' ...]
 ```
 
-- 字段可写 spec 里的名字，也可写 1-based 列序号（如 `3.2=...`）；头/尾段不参与序号，只改体记录。
-- `-r/--records` 只影响打印，不影响 `--edit` 的序号定位（序号始终是完整文件的体记录序号）。
-- 值可写文件里的原始形式，也可写展示形式：金额 `100.50`（按 `scale` 还原为 `10050`）、日期 `2026-01-02`、时间 `09:30:00`、枚举显示值、带空格的十六进制。
-- **CSV/分隔符**：只替换目标单元格在该行中的字节区间；其他单元格、引号风格、分隔符原样保留。新值含分隔符/引号时自动加引号；含换行则拒绝。
-- **定长**：只替换字段的 `[offset, offset+len)` 字节区间；长度不足时沿用原字段补位风格（右侧空格/左侧空格/左侧 0），否则按“数值左补 0、文本右补空格”；超长报错（GBK 汉字按 2 字节）。
-- 编码、BOM、目标行原有行尾（CRLF/LF/CR）保持不变；未修改的行逐字节原样保留。
-- 写回前会重新解析校验目标字段，并校验只有目标行发生变化；通过后临时文件 + 原子 rename 写回。`--dry-run` 显示旧/新行预览，不落盘。
-- 限制：仅支持定长/分隔符；`-`（stdin）、JSON、头/尾段不支持编辑；引号内含换行的 CSV 本就不支持。
+```text
+  -p, --proto <spec.yaml>     强制指定协议 spec
+  -f, --format fixed|delimited|auto
+  -d, --delimiter '|'         强制分隔符
+  -e, --encoding gbk|utf-8    强制编码
+  -n, --dry-run               只预览，不写文件
+  -o, --out <file>            写到副本，原文件不动
+      --stdout                修改后的完整内容输出到 stdout，摘要走 stderr
+      --verbose               批量修改时逐条列出
+      --json                  输出机器可读的 JSON 摘要
+      --no-color              禁用彩色
+```
+
+```bash
+sv edit samples/data/T2.333.2026.csv '#2.交易金额 = 100.00'        # 写回
+sv edit samples/data/T1.111.2020.csv '#*.状态 = "00"'              # 批量
+sv edit samples/data/T1.111.2020.csv '#1-5.状态 = "01"'            # 闭区间
+sv edit samples/data/T1.111.2020.csv '#1,3.备注 = "人工核对"'     # 列表
+sv edit samples/data/T1.111.2020.csv '#3 | .备注 = "含;分号|竖线"'   # 管道写法；值含 ; 要加引号
+sv edit samples/data/T1.111.2020.csv '#2[3] = 123'                 # 按列号
+sv edit samples/data/T2.333.2026.csv '#0.总笔数 = 4'               # 文件头（需 .head.yaml）
+sv edit samples/data/T2.333.2026.csv '#-1.总金额 = 142.00'         # 文件尾（需 .tail.yaml）
+sv edit samples/data/T1.111.2020.csv --dry-run '#*.状态 = "00"'    # 只预览
+```
+
+```text
+$ sv edit samples/data/T2.333.2026.csv '#2.交易金额 = 100.00'
+✓ 已修改 samples/data/T2.333.2026.csv（gbk · Unix(LF)）
+  记录 #2（行3）交易金额：31.50 → 100.00  [原始 3150 → 10000]
+  仅改写 1 行，其余 4 行保持原样
+
+$ sv edit samples/data/T2.333.2026.csv --dry-run '#2.交易金额 = 100.00'
+预演（未写入） samples/data/T2.333.2026.csv（gbk · Unix(LF)）
+  记录 #2（行3）交易金额：31.50 → 100.00  [原始 3150 → 10000]
+  行3 旧: M00067890|20261002|3150|CNY|01
+  行3 新: M00067890|20261002|10000|CNY|01
+  仅改写 1 行，其余 4 行保持原样
+```
+
+目标字段已经是这个值时不写文件：
+
+```text
+· 目标字段已是相同值，文件未改动
+  文件尾（行5）总金额：已是 142.00，未改动
+```
+
+### 选择器与字段
+
+| 写法 | 含义 |
+|---|---|
+| `#3` | 第 3 条体记录（1-based，与表格 `#` 列一致） |
+| `#1-5`、`#1,3,7`、`#1-3,7,9-10` | 闭区间、列表，可组合 |
+| `#*` | 全部体记录（不含文件头/尾） |
+| `#0` / `#-1` | 文件头 / 文件尾，仅在存在 `.head.yaml` / `.tail.yaml` 时可用 |
+| `.交易金额` | 按 spec 字段名 |
+| `["含.或空格的字段"]` | 字段名里有 `.` 或空格 |
+| `[3]` | 第 3 列（1-based） |
+
+- `#3.金额=1` 与 `#3 | .金额 = 1` 等价，`|` 可以省略。
+- 多个赋值写成多个参数，或在一个参数里用 `;` 分隔（引号里的 `;` 不算分隔符）。
+- 同一次调用重复指定同一“记录 + 字段”直接报错。
+- 记录越界、没有头/尾 sidecar、`#*` 遇到没有体记录的文件都报错，不写文件。
+
+### 值
+
+值先按字符串解析，再按字段类型转换。文件里的**原始形式**总是可写，也可以写**展示形式**：
+
+| 类型 | 可写形式 |
+|---|---|
+| `dec` | `100.50`（按 `scale` 还原为 `10050`）或原始形式 `10050` |
+| `date` / `time` | `2026-01-02` / `09:30:00`，或 spec `fmt` 的原始形式 |
+| `enum` | 键 `00` 或显示值 `成功`；不在 `map` 里的值报错并列出可选项 |
+| `hex` | `AABB` 或 `AA BB` |
+| `int` / `str` | 原样 |
+
+- `""` 清空字段：分隔符文件写空单元格，定长补空格（不补 0）。
+- 裸值自动去掉首尾空格；值里含 `;`、首尾空格、`|` 时用双引号包起来。
+- 值不能含 CR/LF；`dec` 的小数位超过 `scale`（如 `dec(2)` 写 `1.005`）报错，不做有损写入。
+- 定长金额字段若原值带小数点（如文件头的 `142.00`），展示形式按原样写入，不再按 `scale` 放大。
+
+### 批量
+
+`#*` / 区间 / 列表给同一个字段写同一个值。值只转换一次；**所有目标记录先校验，任何一条写不进去整次不写**，并列出是哪条：
+
+```text
+$ sv edit samples/data/prod.222.2026.txt '#*.ST = 停售'
+✗ 记录 #4（行4）字段 ST：字段在行内不完整（偏移 43，长度 1，行长 43），记录可能被截断，整次未修改
+```
+
+已经是目标值的记录不算修改。改动的记录多于 5 条时摘要聚合，整行预览最多列 20 行：
+
+```text
+✓ 已修改 T1.111.2026.csv（gbk · Unix(LF)）
+  #*.状态 → 00（成功）：修改 97 条（旧值 01×52、02×45）
+    样例：#2（行2）、#14（行14）、#30（行30）...
+    其中 903 条已是 00（成功），未改动
+  改写 97 行，其余 903 行保持原样
+```
+
+`--verbose` 逐条列出。
+
+### 写回了什么
+
+- **分隔符文件**：只替换目标单元格在该行里的字节区间；其他单元格、引号风格、分隔符原样保留。新值含分隔符/引号时自动加引号并双写引号（摘要里标 `[写入 "含;分号|竖线"]`）；多字符分隔符且未开启引号时，值含分隔符报错。
+- **定长文件**：只替换 `[offset, offset+len)`。不足时沿用原字段的补位风格（右空格/左空格/左 0），否则数值左补 0、文本右补空格，摘要注明（`左补 0 至 7B`）；超长报错（GBK 汉字按 2 字节）。
+- 编码、BOM、目标行原有的行尾（CRLF/LF/CR/混用）不变；没改的行逐字节原样保留。
+- 写回前重新解析校验：目标字段的原始值/展示值、记录数、非目标行逐字节一致、定长行长不变。全部通过才用临时文件（`.sv-edit-*`）+ fsync + 原子 rename 写回，保留权限位；只读或被其他程序占用的文件直接拒绝，不留半截文件。
+- 限制：只支持定长/分隔符文件；`-`（stdin）和 JSON 不能编辑。
+
+### 交互模式
+
+`sv edit <file>` 不带表达式、且 stdin 是终端时进入交互模式。一次只显示一条记录，用 read 的 detail 风格浏览、选字段；不列记录清单，也不启动 bubbletea：
+
+```text
+$ sv edit samples/data/T2.333.2026.csv
+T2.333.2026.csv · T2 清算文件 · 变长分隔符 '|' · gbk · Unix(LF) · 3 条记录
+spec 来源: spec match: specs/t2-333.yaml
+
+── 文件头 · 清算头 ────────────────────────────────────
+╭───┬──────────┬──────────────┬────────┬───────────┬────────╮
+│ # │ 字段     │ alias        │ 原始值 │ 解析值    │ 类型   │
+├───┼──────────┼──────────────┼────────┼───────────┼────────┤
+│ 1 │ 文件标识 │ FILE_ID      │ H      │ H(1)      │ str    │
+│ 2 │ 机构号   │ ORG_CODE     │ 0001   │ 0001(4)   │ str    │
+│ 3 │ 业务月份 │ BUS_MONTH    │ 202610 │ 202610(6) │ str    │
+│ 4 │ 总笔数   │ TOTAL_COUNT  │ 3      │ 3(1)      │ int    │
+│ 5 │ 总金额   │ TOTAL_AMOUNT │ 142.00 │ 142.00(6) │ dec(2) │
+╰───┴──────────┴──────────────┴────────┴───────────┴────────╯
+
+T2.333.2026.csv · 记录 1/3（行 2）
+── 记录 #1（行 2） ────────────────────────────────────
+╭───┬──────────┬─────────────┬───────────┬───────────────┬────────╮
+│ # │ 字段     │ alias       │ 原始值    │ 解析值        │ 类型   │
+├───┼──────────┼─────────────┼───────────┼───────────────┼────────┤
+│ 1 │ 商户号   │ MERCHANT_ID │ M00012345 │ M00012345(9)  │ str    │
+│ 2 │ 交易日期 │ TXN_DATE    │ 20261001  │ 2026-10-01(8) │ date   │
+│ 3 │ 交易金额 │ TXN_AMT     │ 10050     │ 100.50(5)     │ dec(2) │
+│ 4 │ 币种     │ CURRENCY    │ CNY       │ 人民币(3)     │ enum   │
+│ 5 │ 状态     │ STATUS      │ 00        │ 成功(2)       │ enum   │
+╰───┴──────────┴─────────────┴───────────┴───────────────┴────────╯
+n 下一条 · b 上一条 · PgUp/PgDn 翻页 · 3 跳转 · e 编辑 · * 批量 · l 列表 · s 保存 · d 撤销 · q 退出 · ? 帮助
+```
+
+```text
+n / ↓ / j      下一条         b / ↑ / k      上一条
+PgDn / Space   下一页 20 条    PgUp / [       上一页
+g / Home       第 1 条         G / End        最后一条
+3              跳到第 3 条     0 / -1         文件头 / 文件尾
+:50            同上（命令）    l              记录列表（分页，数字回车跳转）
+e              编辑当前记录    e 3 / e3       直接编辑第 3 个字段
+e 交易金额      按字段名编辑    *              批量编辑全部体记录
+1-3 / 1,3      批量编辑这些记录
+s / d / q      保存 / 撤销 / 退出     ?       帮助
+```
+
+- 交互全程复用 read 的 detail 表格（全框线、`#` 列、alias、原始值/解析值/类型）；`#` 列就是字段号，`字段>` 接受编号或字段名（alias 只展示，不参与选择）。
+- TTY 下按键立即生效（raw mode，方向键/翻页键可用），每次按键只重画当前记录；stdin 不是终端、`SV_NO_TUI` 非空或 `TERM=dumb` 时为行模式：命令后回车，输出保留历史，便于脚本、日志和复制。
+- 修改先进暂存区；`d` 撤销最后一条/最后一批，`q` 放弃退出，`s` 保存前重新解析校验，再一次写回。同一记录同一字段重复修改以后一次为准；批量之后可以再用单条覆盖其中某条。
+- 批量（`*`、`1-3`、`1,3`）用当前记录的表选字段，预览显示命中/将修改/无变化的条数；有记录写不进去时整批不写。
+- `--dry-run` 加无表达式同样进入交互，但 `s` 只预览。
+- stdin 不是终端又没有表达式时直接报用法错误（退出码 2），不会停在提示上等输入。
+
+### `--json`
+
+摘要输出为单行 JSON，下例为便于阅读做了换行（出错时输出 `{"error":…,"failures":[…]}`，人类可读的报错走 stderr）：
+
+```json
+{"file":"samples/data/T2.333.2026.csv","out":"","mode":"dry-run","written":false,"changed":true,
+ "encoding":"gbk","line_ending":"unix","total_lines":5,"changed_lines":2,
+ "changes":[{"part":"body","record":2,"line":3,"field_no":3,"field":"交易金额","alias":"TXN_AMT",
+             "old_raw":"3150","new_raw":"10000","old":"31.50","new":"100.00","token":"10000"}],
+ "noop":[{"part":"body","record":1,"line":2,"field_no":5,"field":"状态","alias":"STATUS",
+          "old_raw":"00","new_raw":"00","old":"成功","new":"成功"}]}
+```
+
+`part` 为 `body` / `header` / `trailer`；`token` 是实际写入的单元格（加引号时与 `new_raw` 不同）；`mode` 为 `write` / `copy` / `stdout` / `dry-run`。
+
+### 退出码
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 成功，包括“已是相同值，未改动” |
+| `1` | 数据/校验错误：值非法、记录越界、批量里有一条写不进去、文件只读 |
+| `2` | 用法错误：表达式语法、缺少文件、`-`、没有表达式且 stdin 不是终端 |
+
+## `sv-web`：浏览器里的改值表单
+
+`sv-web` 是独立二进制（单独构建、随 Release 一起发布；`sv` 本体不引入 `net/http`），把文件打开在本机浏览器里用表单改值，校验、预览、写回与 `sv edit` 是同一套代码：
+
+```bash
+sv-web samples/data/T2.333.2026.csv                 # 打开 http://127.0.0.1:8765
+sv-web --open --addr 127.0.0.1:9000 T2.333.2026.csv  # 换端口并自动开浏览器
+sv-web --root /data                                 # 不带文件：在页面里填路径
+```
+
+```text
+sv-web · 个人测试编辑器
+  打开 http://127.0.0.1:8765
+  文件 /data/T2.333.2026.csv
+  spec T2 清算文件（自动匹配）
+  Ctrl-C 退出
+```
+
+| 页面 | 能做什么 |
+|---|---|
+| 记录列表 | 文件头 / 体记录 / 文件尾分卡片显示，表头带 alias；点 `[编辑]` 进入表单 |
+| 单条表单 | 每个字段一个控件（枚举为下拉）。输入即由服务端校验，“校验”列显示将写入的原始值、补位（`左补 0 至 7B`）或错误原因；定长字段提示字节数 |
+| 批量修改 | 选字段、范围（全部 / 区间 / 列表）和新值，实时显示 `校验：N 条命中 / a 条将修改 / b 条无变化 / c 条失败`；有失败记录时不能应用 |
+| 修改预览 | 逐字段的原值 / 新值 / 原始值，加整行新旧对比；**预览不写文件** |
+
+保存时服务端重新校验并原子写回。页面打开之后文件被别处改过（另一个标签页、编辑器），保存会被拒绝并提示重新加载。
+
+- 它是个人测试工具：没有登录、权限、路径白名单和审计。默认只监听 `127.0.0.1`，用完即关，不要暴露到网络。
+- 只编辑服务器上的文件，按文件名匹配 spec，规则与 `sv read` 相同（可执行文件所在目录的 `specs/` 优先，其次是 `--root`/当前目录）；没有做浏览器上传。
+- Windows 上首次运行可能弹出防火墙提示，取消即可；`--open` 通过 `rundll32 url.dll,FileProtocolHandler` 打开默认浏览器。
+- 页面是内嵌进二进制的单文件 HTML，靠这几个接口工作：`GET /api/file`（列表）、`GET /api/record`（表单，`n=0` 文件头、`n=-1` 文件尾）、`POST /api/preview`、`POST /api/save`、`POST /api/batch/preview`。
 
 ## 字段别名（alias）
 
@@ -145,6 +357,7 @@ fields:
 
 - `alias` 只影响展示，不改变解析、字节长度或格式化。
 - table 表头、detail 字段列、head/tail、`sv spec check` 都显示 `name · alias`。
+- `sv edit` 的交互首屏和修改预览用独立的 `alias` 列；alias 只展示，不参与字段选择（表达式写字段名或列号）。
 - alias 与 name 相同时只显示一次。
 - Python 版会忽略这个附加键，spec 可共用。
 
@@ -188,7 +401,10 @@ Linux amd64，`-s -w -trimpath -buildvcs=false`：
 | 去掉 Viper | 6.5 MB | — |
 | 再去掉 Carbon + Big5 | 6.0 MB | 2.4 MB |
 | 加入 bubbletea/bubbles（交互 TUI） | **7.6 MB** | **2.9 MB** |
-| 可选 UPX | 2.2 MB | 2.2 MB |
+| 加入 `sv edit` 与交互模式 | **8.3 MB** | **3.2 MB** |
+| 可选 UPX | 2.3 MB | 2.3 MB |
+
+`sv-web` 是另一个二进制，Linux amd64 约 7.6 MB（UPX 后约 2.4 MB），不计入上表。
 
 关键发现：Viper 的 `afero` 依赖会把 `net/http`、`crypto/tls`、`crypto/x509` 拉进二进制约 2.8 MB；项目配置只有两个键，直接用 `yaml.v3` 更合适。
 
@@ -210,17 +426,17 @@ gofmt -w .
 
 ## 发布
 
-打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产：
+打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产（每个压缩包里是 `sv` 和 `sv-web` 两个二进制）：
 
 ```bash
-git tag -a v0.3.0 -m "v0.3.0"
-git push origin v0.3.0
+git tag -a v0.4.0 -m "v0.4.0"
+git push origin v0.4.0
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.3.0
+make cross VERSION=0.4.0
 ```
 
 ## License

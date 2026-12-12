@@ -1,16 +1,19 @@
-// Package edit rewrites one field value in a parsed protocol file while
-// preserving every byte outside the targeted physical line.
+// Package edit rewrites field values in a protocol file while preserving
+// every byte outside the targeted fields.
 //
-// The record number is the same 1-based body index shown in the table "#"
-// column. Delimited files are edited by splicing just the target cell's byte
-// range inside its line; fixed-length files are edited by splicing the byte
-// range [offset, offset+len) of the field. Other lines are copied verbatim,
-// including their original encoding, BOM, and line terminators.
+// A Document is opened with the same spec, format, encoding, and delimiter as
+// read. Assignments such as "#3.金额=200", "#*.状态=00", or "#0.总笔数=4" are
+// resolved and validated as a whole before anything is spliced: delimited
+// files replace exactly the target cell's byte range inside its line,
+// fixed-length files replace [offset, offset+len). Other lines are copied
+// verbatim, including their original encoding, BOM, and line terminators, and
+// the rebuilt file is parsed again to prove it.
 package edit
 
 import (
 	"bytes"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -22,24 +25,38 @@ import (
 	"github.com/cangyunye/structview-go/textenc"
 )
 
-// Request is one value change: the 1-based body record number, a field name
-// (or 1-based column number), and the new value.
+// Request is one value change in the original single-record API: the 1-based
+// body record number, a field name (or 1-based column number), and the new
+// value.
 type Request struct {
 	Record int
 	Field  string
 	Value  string
 }
 
+// Part identifies the section of a file a record belongs to.
+type Part int
+
+const (
+	Body    Part = iota // body records, numbered 1..N
+	Header              // the file header, record 0
+	Trailer             // the file trailer, record -1
+)
+
 // Change is one applied field edit, with both protocol-raw and display values.
 type Change struct {
-	Record    int
-	LineNo    int
-	FieldNo   int // 1-based within the record
-	FieldName string
-	OldRaw    string
-	NewRaw    string
-	OldValue  string
-	NewValue  string
+	Part       Part
+	Record     int // 1-based body record; 0 = file header; -1 = file trailer
+	LineNo     int
+	FieldNo    int // 1-based within the record
+	FieldName  string
+	FieldAlias string
+	OldRaw     string
+	NewRaw     string
+	OldValue   string
+	NewValue   string
+	Token      string // delimited: the cell token written, quotes included
+	Pad        string // fixed: how the value was padded, "" when it already fit
 }
 
 // LineChange previews one rewritten physical line. Fixed-length lines are
@@ -50,32 +67,128 @@ type LineChange struct {
 	New    string
 }
 
+// Group summarises one assignment: every record its selector matched, split
+// into the ones that change and the ones that already hold the value.
+type Group struct {
+	Assignment  Assignment
+	FieldName   string
+	FieldAlias  string
+	NewRaw      string
+	NewValue    string
+	TargetCount int
+	Changes     []Change
+	NoOps       []Change
+}
+
 // Result is the rebuilt file plus a summary of what changed.
 type Result struct {
 	Data           []byte
 	Changes        []Change
 	NoOps          []Change // requested fields that already held the target value
+	Groups         []Group  // one per effective assignment, in the order given
 	Lines          []LineChange
+	Targets        int  // fields the assignments name, whatever became of them
+	Partial        bool // Probe only: some target records failed, Data is nil
 	Encoding       string
 	LineEnding     string
 	LineEndingDesc string
 	TotalLines     int
 }
 
-type tableLine struct {
-	Text []byte
-	EOL  []byte
+// Failure is one target record that could not take its assignment.
+type Failure struct {
+	Part      Part
+	Record    int
+	LineNo    int
+	FieldNo   int // 1-based column of the field
+	FieldName string
+	Message   string
 }
 
-// Apply edits data according to reqs. It parses the file with the same spec,
-// format, encoding, and delimiter as read, applies the edits in memory, then
-// re-parses the result to verify every changed field and to prove that no
-// untouched line changed.
-func Apply(data []byte, s *spec.Spec, format, encoding, delimiter string,
-	reqs []Request) (*Result, error) {
-	if len(reqs) == 0 {
-		return nil, fmt.Errorf("没有要修改的字段")
+func (f Failure) String() string {
+	return fmt.Sprintf("%s（行%d）字段 %s：%s", RecordLabel(f.Part, f.Record), f.LineNo, f.FieldName, f.Message)
+}
+
+// RecordLabel names a record the way summaries do: "记录 #2", "文件头", or
+// "文件尾".
+func RecordLabel(part Part, record int) string {
+	switch part {
+	case Header:
+		return "文件头"
+	case Trailer:
+		return "文件尾"
+	default:
+		return "记录 #" + strconv.Itoa(record)
 	}
+}
+
+// PlanError reports the target records that could not be edited. Nothing is
+// written when it is returned.
+type PlanError struct {
+	Failures []Failure
+}
+
+func (e *PlanError) Error() string {
+	const listed = 20
+	if len(e.Failures) == 1 {
+		return e.Failures[0].String() + "，整次未修改"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d 条目标记录无法修改，整次未修改：", len(e.Failures))
+	for i, f := range e.Failures {
+		if i == listed {
+			fmt.Fprintf(&b, "\n  … 其余 %d 条略", len(e.Failures)-listed)
+			break
+		}
+		fmt.Fprintf(&b, "\n  %s", f)
+	}
+	return b.String()
+}
+
+// Mode decides what happens when two assignments name the same record and
+// field.
+type Mode int
+
+const (
+	Strict   Mode = iota // reject the second assignment
+	Override             // the later assignment replaces the earlier one
+)
+
+// Target is one editable record with its parsed fields and physical line.
+type Target struct {
+	Part   Part
+	Record int
+	LineNo int
+	Fields []model.Field
+}
+
+// Document is a protocol file opened for editing. Build never modifies the
+// document; the edited bytes live in the Result it returns.
+type Document struct {
+	Data           []byte
+	Spec           *spec.Spec
+	Format         string // fixed | delimited
+	Encoding       string // file encoding, as reported to the user
+	Delimiter      string
+	Quote          string
+	Escape         string
+	LineEnding     string
+	LineEndingDesc string
+	Res            *model.ParseResult
+	TotalLines     int
+
+	bom        []byte
+	lineEnc    string // encoding of the line table
+	parseEnc   string // encoding the file is parsed with
+	orig       []tableLine
+	bodyDefs   []model.FieldDef
+	headerLine int // 0-based; -1 when the file has no header record
+	tailLine   int
+}
+
+// Open parses data for editing with the same spec, format, encoding, and
+// delimiter as read.
+func Open(data []byte, s *spec.Spec, format, encoding, delimiter string) (*Document, error) {
 	if format == "" {
 		if s != nil {
 			format = s.Format
@@ -108,10 +221,6 @@ func Apply(data []byte, s *spec.Spec, format, encoding, delimiter string,
 	if err != nil {
 		return nil, err
 	}
-	defs := fieldDefs(s, res)
-	if len(defs) == 0 {
-		return nil, fmt.Errorf("没有可编辑的字段")
-	}
 	delim := delimiter
 	if delim == "" {
 		delim = res.Delimiter
@@ -119,207 +228,509 @@ func Apply(data []byte, s *spec.Spec, format, encoding, delimiter string,
 	if format == "delimited" && delim == "" {
 		return nil, fmt.Errorf("未确定分隔符，无法定位字段")
 	}
-	quote, escape := quoteEscape(s)
 
 	bom, lines, lineEnc, _, err := buildLineTable(data, parseEnc)
 	if err != nil {
 		return nil, err
 	}
-	origLines := append([]tableLine(nil), lines...)
+	quote, escape := quoteEscape(s)
+	lineEnding, lineEndingDesc := detect.DetectLineEnding(data, encoding)
+	d := &Document{
+		Data:           data,
+		Spec:           s,
+		Format:         format,
+		Encoding:       encoding,
+		Delimiter:      delim,
+		Quote:          quote,
+		Escape:         escape,
+		LineEnding:     lineEnding,
+		LineEndingDesc: lineEndingDesc,
+		Res:            res,
+		TotalLines:     len(lines),
+		bom:            bom,
+		lineEnc:        lineEnc,
+		parseEnc:       parseEnc,
+		orig:           lines,
+		bodyDefs:       fieldDefs(s, res),
+		headerLine:     -1,
+		tailLine:       -1,
+	}
+	if res.Header != nil {
+		d.headerLine = d.contentLine(true)
+	}
+	if res.Trailer != nil {
+		d.tailLine = d.contentLine(false)
+	}
+	return d, nil
+}
 
-	var changes []Change
-	var noOps []Change
-	lineChanges := make(map[int]*LineChange)
-	targetLines := make(map[int]bool)
-	type fieldKey struct{ record, field int }
-	seen := make(map[fieldKey]bool)
+// contentLine returns the 0-based index of the first (or last) line the
+// decoder treats as a header/trailer candidate. Fixed files count every line;
+// delimited files skip blank lines, exactly as ParseDelimited does.
+func (d *Document) contentLine(first bool) int {
+	if d.Format == "fixed" {
+		if d.TotalLines == 0 {
+			return -1
+		}
+		if first {
+			return 0
+		}
+		return d.TotalLines - 1
+	}
+	for i := 0; i < d.TotalLines; i++ {
+		j := i
+		if !first {
+			j = d.TotalLines - 1 - i
+		}
+		if strings.TrimSpace(decodedLine(d.orig[j].Text, d.lineEnc)) != "" {
+			return j
+		}
+	}
+	return -1
+}
 
-	for _, req := range reqs {
-		rec := findRecord(res, req.Record)
-		if rec == nil {
-			return nil, fmt.Errorf("记录 #%d 不存在（共 %d 条）", req.Record, len(res.Records))
+// Defs returns the field definitions of one part of the file.
+func (d *Document) Defs(part Part) []model.FieldDef {
+	if d.Spec == nil {
+		if part == Body {
+			return d.bodyDefs
 		}
-		li := rec.LineNo - 1
-		if li < 0 || li >= len(lines) {
-			return nil, fmt.Errorf("记录 #%d 的行号 %d 超出文件范围", req.Record, rec.LineNo)
-		}
-		fi, fd, err := resolveField(defs, req.Field)
-		if err != nil {
-			return nil, err
-		}
-		if fi >= len(rec.Fields) {
-			return nil, fmt.Errorf("记录 #%d 缺少字段 %q（该行只有 %d 列）",
-				req.Record, fd.Name, len(rec.Fields))
-		}
-		key := fieldKey{record: req.Record, field: fi}
-		if seen[key] {
-			return nil, fmt.Errorf("记录 #%d 字段 %s 在本次编辑中重复指定", req.Record, fd.Name)
-		}
-		seen[key] = true
+		return nil
+	}
+	switch part {
+	case Header:
+		return d.Spec.HeaderFields
+	case Trailer:
+		return d.Spec.TailFields
+	default:
+		return d.bodyDefs
+	}
+}
 
-		offset := 0
-		if format == "fixed" {
-			offset, err = fixedOffset(defs, fi)
+// HasHeader reports whether the file has a header record that can be edited.
+func (d *Document) HasHeader() bool { return d.headerLine >= 0 }
+
+// HasTrailer reports whether the file has a trailer record that can be edited.
+func (d *Document) HasTrailer() bool { return d.tailLine >= 0 }
+
+// HeaderLineNo returns the 1-based physical line of the header, or 0.
+func (d *Document) HeaderLineNo() int {
+	if d.headerLine < 0 {
+		return 0
+	}
+	return d.headerLine + 1
+}
+
+// TrailerLineNo returns the 1-based physical line of the trailer, or 0.
+func (d *Document) TrailerLineNo() int {
+	if d.tailLine < 0 {
+		return 0
+	}
+	return d.tailLine + 1
+}
+
+// TargetAt returns one record: a body record by number, the header (0), or
+// the trailer (-1).
+func (d *Document) TargetAt(part Part, record int) (Target, error) {
+	switch part {
+	case Header:
+		if d.headerLine < 0 {
+			return Target{}, fmt.Errorf("文件头不可用：没有 .head.yaml 声明头字段，#0 仅在存在文件头时可用")
+		}
+		return Target{Part: Header, LineNo: d.headerLine + 1, Fields: d.Res.Header.Fields}, nil
+	case Trailer:
+		if d.tailLine < 0 {
+			return Target{}, fmt.Errorf("文件尾不可用：没有 .tail.yaml 声明尾字段，#-1 仅在存在文件尾时可用")
+		}
+		return Target{Part: Trailer, Record: -1, LineNo: d.tailLine + 1, Fields: d.Res.Trailer.Fields}, nil
+	default:
+		return d.bodyTarget(record)
+	}
+}
+
+// Targets expands a selector into the records it names. Out-of-range record
+// numbers and repeated records inside one selector are errors.
+func (d *Document) Targets(sel Selector) ([]Target, error) {
+	switch {
+	case sel.All:
+		targets := make([]Target, 0, len(d.Res.Records))
+		for r := 1; r <= len(d.Res.Records); r++ {
+			t, err := d.bodyTarget(r)
 			if err != nil {
 				return nil, err
 			}
+			targets = append(targets, t)
 		}
-		oldRaw, newRaw, newLine, err := editOne(format, lines[li], lineEnc, fd, fi, offset,
-			req.Value, delim, quote, escape)
+		if len(targets) == 0 {
+			return nil, fmt.Errorf("文件没有体记录，#* 无可修改的对象")
+		}
+		return targets, nil
+	case sel.Part != Body:
+		t, err := d.TargetAt(sel.Part, 0)
 		if err != nil {
-			return nil, fmt.Errorf("记录 #%d 字段 %s: %v", req.Record, fd.Name, err)
+			return nil, err
 		}
-		if newRaw == oldRaw {
-			value, _ := field.FormatValue(fd, oldRaw)
-			noOps = append(noOps, Change{
-				Record: req.Record, LineNo: rec.LineNo, FieldNo: fi + 1, FieldName: fd.Name,
-				OldRaw: oldRaw, NewRaw: oldRaw, OldValue: value, NewValue: value,
+		return []Target{t}, nil
+	}
+	total := len(d.Res.Records)
+	var targets []Target
+	seen := make(map[int]bool)
+	for _, item := range sel.Items {
+		if item.Last > total {
+			missing := item.Last
+			if item.First > total {
+				missing = item.First
+			}
+			return nil, fmt.Errorf("记录 #%d 不存在（共 %d 条）", missing, total)
+		}
+		for r := item.First; r <= item.Last; r++ {
+			if seen[r] {
+				return nil, fmt.Errorf("选择器 #%s 中记录 #%d 重复", sel.Text, r)
+			}
+			seen[r] = true
+			rec := recordAt(d.Res.Records, r)
+			if rec == nil || rec.LineNo < 1 || rec.LineNo > d.TotalLines {
+				return nil, fmt.Errorf("记录 #%d 的行号超出文件范围", r)
+			}
+			targets = append(targets, Target{Part: Body, Record: r, LineNo: rec.LineNo, Fields: rec.Fields})
+		}
+	}
+	return targets, nil
+}
+
+func (d *Document) bodyTarget(record int) (Target, error) {
+	if record < 1 || record > len(d.Res.Records) {
+		return Target{}, fmt.Errorf("记录 #%d 不存在（共 %d 条）", record, len(d.Res.Records))
+	}
+	rec := recordAt(d.Res.Records, record)
+	if rec == nil || rec.LineNo < 1 || rec.LineNo > d.TotalLines {
+		return Target{}, fmt.Errorf("记录 #%d 的行号超出文件范围", record)
+	}
+	return Target{Part: Body, Record: record, LineNo: rec.LineNo, Fields: rec.Fields}, nil
+}
+
+// recordAt finds the record with the given 1-based index. Records come back in
+// index order, so that is checked first.
+func recordAt(records []model.Record, index int) *model.Record {
+	if index >= 1 && index <= len(records) && records[index-1].Index == index {
+		return &records[index-1]
+	}
+	for i := range records {
+		if records[i].Index == index {
+			return &records[i]
+		}
+	}
+	return nil
+}
+
+// resolved is one assignment after validation: the records it names, the
+// field, and the value to store in each of them.
+type resolved struct {
+	targets []Target
+	field   int
+	def     model.FieldDef
+	raw     string // protocol-raw value to store
+	typed   string // the value as typed
+	decimal bool   // raw was shifted from a typed decimal such as "100.50"
+}
+
+// Build validates the assignments as a whole and returns the edited bytes with
+// a change summary. Either every assignment is applied or an error is
+// returned; nothing is written to disk.
+func (d *Document) Build(assigns []Assignment, mode Mode) (*Result, error) {
+	if len(assigns) == 0 {
+		return nil, fmt.Errorf("没有要修改的字段")
+	}
+	res, lines, targetLines, failures, err := d.plan(assigns, mode)
+	if err != nil {
+		return nil, err
+	}
+	if len(failures) > 0 {
+		return nil, &PlanError{Failures: failures}
+	}
+	if len(res.Changes) == 0 {
+		res.Data = d.Data
+		return res, nil
+	}
+	newData := joinLineTable(d.bom, lines)
+	if err := d.verify(newData, res.Changes, targetLines); err != nil {
+		return nil, err
+	}
+	res.Data = newData
+	return res, nil
+}
+
+// Probe validates the assignments the way Build does but reports instead of
+// failing: the result covers the records that can take their values, and the
+// failures list the records that cannot. Data is always nil: only Build
+// produces bytes that can be written.
+func (d *Document) Probe(assigns []Assignment, mode Mode) (*Result, []Failure, error) {
+	if len(assigns) == 0 {
+		return nil, nil, fmt.Errorf("没有要修改的字段")
+	}
+	res, _, _, failures, err := d.plan(assigns, mode)
+	if err != nil {
+		return nil, nil, err
+	}
+	res.Partial = len(failures) > 0
+	return res, failures, nil
+}
+
+// plan resolves the assignments and splices them into a copy of the line
+// table. Record-dependent failures do not stop it: they come back alongside
+// the result so Build can reject the whole set and Probe can report it.
+func (d *Document) plan(assigns []Assignment, mode Mode) (
+	res *Result, lines []tableLine, targetLines map[int]bool, failures []Failure, err error) {
+
+	type op struct {
+		target Target
+		resolved
+		group int
+		live  bool
+	}
+	type opKey struct {
+		part   Part
+		record int
+		field  int
+	}
+
+	groups := make([]Group, len(assigns))
+	var ops []*op
+	claimed := make(map[opKey]*op)
+	for gi, a := range assigns {
+		r, err := d.resolve(a)
+		if err != nil {
+			return nil, nil, nil, nil, assignmentError(a, len(assigns), err)
+		}
+		value, _ := field.FormatValue(r.def, r.raw)
+		groups[gi] = Group{
+			Assignment: a, FieldName: r.def.Name, FieldAlias: r.def.Alias,
+			NewRaw: r.raw, NewValue: value, TargetCount: len(r.targets),
+		}
+		for _, t := range r.targets {
+			key := opKey{t.Part, t.Record, r.field}
+			if prev, dup := claimed[key]; dup {
+				if mode == Strict {
+					return nil, nil, nil, nil, fmt.Errorf("%s 字段 %s 在本次编辑中重复指定",
+						RecordLabel(t.Part, t.Record), r.def.Name)
+				}
+				prev.live = false
+			}
+			o := &op{target: t, resolved: r, group: gi, live: true}
+			claimed[key] = o
+			ops = append(ops, o)
+		}
+	}
+
+	lines = make([]tableLine, len(d.orig))
+	copy(lines, d.orig)
+	targetLines = make(map[int]bool)
+	for _, o := range ops {
+		if !o.live {
+			continue
+		}
+		li := o.target.LineNo - 1
+		// A dec field whose current value is written with a decimal point
+		// stores explicit decimals ("142.00"), so the typed value is already
+		// its raw form; shifting it by scale would silently change the way
+		// the file writes that field.
+		want := func(oldRaw string) string {
+			if o.decimal && strings.Contains(oldRaw, ".") {
+				return o.typed
+			}
+			return o.raw
+		}
+		oldRaw, newRaw, token, pad, newLine, err := d.splice(lines[li], o.target.Part, o.field, o.def, want)
+		if err != nil {
+			failures = append(failures, Failure{
+				Part: o.target.Part, Record: o.target.Record, LineNo: o.target.LineNo,
+				FieldNo: o.field + 1, FieldName: o.def.Name, Message: err.Error(),
 			})
 			continue
 		}
-		lines[li].Text = newLine
-
-		oldValue, _ := field.FormatValue(fd, oldRaw)
-		newValue, errMsg := field.FormatValue(fd, newRaw)
-		if errMsg != "" {
-			return nil, fmt.Errorf("记录 #%d 字段 %s: 新值 %q 校验失败: %s",
-				req.Record, fd.Name, newRaw, errMsg)
+		ch := Change{
+			Part: o.target.Part, Record: o.target.Record, LineNo: o.target.LineNo,
+			FieldNo: o.field + 1, FieldName: o.def.Name, FieldAlias: o.def.Alias,
+			OldRaw: oldRaw, NewRaw: newRaw, Token: token, Pad: pad,
 		}
-		changes = append(changes, Change{
-			Record: req.Record, LineNo: rec.LineNo, FieldNo: fi + 1, FieldName: fd.Name,
-			OldRaw: oldRaw, NewRaw: newRaw, OldValue: oldValue, NewValue: newValue,
+		ch.OldValue, _ = field.FormatValue(o.def, oldRaw)
+		ch.NewValue, _ = field.FormatValue(o.def, newRaw)
+		g := &groups[o.group]
+		if newRaw == oldRaw {
+			g.NoOps = append(g.NoOps, ch)
+		} else {
+			g.Changes = append(g.Changes, ch)
+			lines[li].Text = newLine
+			targetLines[li] = true
+		}
+		if len(g.Changes)+len(g.NoOps) == 1 {
+			// The stored form follows the record; report the first one seen.
+			g.NewRaw, g.NewValue = newRaw, ch.NewValue
+		}
+	}
+
+	res = &Result{
+		Encoding: d.Encoding, LineEnding: d.LineEnding, LineEndingDesc: d.LineEndingDesc,
+		TotalLines: d.TotalLines, Targets: len(ops),
+	}
+	for _, g := range groups {
+		if len(g.Changes)+len(g.NoOps) == 0 {
+			continue
+		}
+		res.Groups = append(res.Groups, g)
+		res.Changes = append(res.Changes, g.Changes...)
+		res.NoOps = append(res.NoOps, g.NoOps...)
+	}
+	fixed := d.Format == "fixed"
+	for li := range targetLines {
+		res.Lines = append(res.Lines, LineChange{
+			LineNo: li + 1,
+			Old:    previewLine(d.orig[li], d.lineEnc, fixed),
+			New:    previewLine(lines[li], d.lineEnc, fixed),
 		})
-		if _, ok := lineChanges[li]; !ok {
-			lineChanges[li] = &LineChange{
-				LineNo: rec.LineNo,
-				Old:    previewLine(origLines[li], lineEnc, format == "fixed"),
-			}
+	}
+	sort.Slice(res.Lines, func(i, j int) bool { return res.Lines[i].LineNo < res.Lines[j].LineNo })
+	return res, lines, targetLines, failures, nil
+}
+
+// resolve turns one assignment into its target records, field, and the
+// protocol-raw value to store. The value is converted once per assignment;
+// only record-dependent problems (a short line, a missing column) are left
+// for the splice step.
+func (d *Document) resolve(a Assignment) (resolved, error) {
+	var r resolved
+	sel, err := ParseSelector(a.Selector)
+	if err != nil {
+		return r, err
+	}
+	r.targets, err = d.Targets(sel)
+	if err != nil {
+		return r, err
+	}
+	defs := d.Defs(r.targets[0].Part)
+	if len(defs) == 0 {
+		return r, fmt.Errorf("%s没有可编辑的字段", RecordLabel(r.targets[0].Part, r.targets[0].Record))
+	}
+	r.field, r.def, err = resolveField(defs, a.Field, a.Column)
+	if err != nil {
+		return r, err
+	}
+	r.raw, err = protocolRaw(r.def, a.Value)
+	if err != nil {
+		return r, err
+	}
+	r.typed = a.Value
+	r.decimal = field.NormalizeType(r.def.Type) == "dec" && strings.Contains(a.Value, ".")
+	if strings.ContainsAny(r.raw, "\r\n") {
+		return r, fmt.Errorf("值不能包含换行")
+	}
+	if err = d.checkValue(r.targets[0].Part, r.def, r.raw); err != nil {
+		return r, err
+	}
+	return r, nil
+}
+
+// AssignmentError is an assignment that could not be carried out at all: a
+// value its field cannot hold, or a selector or field that does not exist. It
+// names the assignment so a front end can report the problem next to it.
+// Problems tied to one record are the Failures of a PlanError instead.
+type AssignmentError struct {
+	Assignment Assignment
+	Err        error
+	others     bool // several assignments were given, so this one is named
+}
+
+func (e *AssignmentError) Error() string {
+	if e.others {
+		return e.Assignment.display() + ": " + e.Err.Error()
+	}
+	return e.Err.Error()
+}
+func (e *AssignmentError) Unwrap() error { return e.Err }
+
+// assignmentError names the offending expression when several were given.
+func assignmentError(a Assignment, count int, err error) error {
+	return &AssignmentError{Assignment: a, Err: err, others: count > 1}
+}
+
+// Location is where an assignment lands, as far as it can be resolved.
+type Location struct {
+	Part   Part
+	Record int // first target record; 0 is the header, -1 the trailer
+	Line   int // physical line of the first target
+	Column int // 1-based column, 0 when the field could not be resolved
+	Field  string
+}
+
+// Locate says where an assignment would write, so a value the field cannot
+// hold can be reported next to that field. What cannot be resolved is zero.
+func (d *Document) Locate(a Assignment) Location {
+	var loc Location
+	sel, err := ParseSelector(a.Selector)
+	if err != nil {
+		return loc
+	}
+	targets, err := d.Targets(sel)
+	if err != nil || len(targets) == 0 {
+		return loc
+	}
+	t := targets[0]
+	if col, def, err := resolveField(d.Defs(t.Part), a.Field, a.Column); err == nil {
+		loc.Column, loc.Field = col+1, def.Name
+	}
+	loc.Part, loc.Record, loc.Line = t.Part, t.Record, t.LineNo
+	return loc
+}
+
+// checkValue rejects values that cannot be stored in the field at all, so the
+// error is reported once instead of once per record.
+func (d *Document) checkValue(part Part, fd model.FieldDef, raw string) error {
+	if d.Format != "fixed" {
+		if _, err := encodeStrict(raw, d.lineEnc); err != nil {
+			return err
 		}
-		targetLines[li] = true
+		_, err := renderCSVCell(raw, false, d.Delimiter, d.Quote)
+		return err
 	}
+	if fd.Length == nil {
+		return fmt.Errorf("字段 %s 缺少 len", fd.Name)
+	}
+	b, err := encodeStrict(raw, d.fieldEnc(fd))
+	if err != nil {
+		return err
+	}
+	if len(b) > *fd.Length {
+		return fmt.Errorf("值 %q 编码后 %d 字节，超过字段长度 %d 字节", raw, len(b), *fd.Length)
+	}
+	return nil
+}
 
-	lineEnding, lineEndingDesc := detect.DetectLineEnding(data, encoding)
-	if len(changes) == 0 {
-		return &Result{
-			Data: data, Encoding: encoding, NoOps: noOps, TotalLines: len(lines),
-			LineEnding: lineEnding, LineEndingDesc: lineEndingDesc,
-		}, nil
+func (d *Document) fieldEnc(fd model.FieldDef) string {
+	if fd.Encoding != "" {
+		return textenc.Normalize(fd.Encoding)
 	}
-	for li, lc := range lineChanges {
-		lc.New = previewLine(lines[li], lineEnc, format == "fixed")
-	}
+	return d.lineEnc
+}
 
-	newData := joinLineTable(bom, lines)
-	if err := verify(data, newData, parseEnc, format, delimiter, s, res, changes, targetLines); err != nil {
+// Apply is the single-record form kept for callers of the original API: each
+// Request names one body record ("#N.field=value") and duplicates are rejected.
+func Apply(data []byte, s *spec.Spec, format, encoding, delimiter string,
+	reqs []Request) (*Result, error) {
+	d, err := Open(data, s, format, encoding, delimiter)
+	if err != nil {
 		return nil, err
 	}
-
-	out := make([]LineChange, 0, len(lineChanges))
-	for _, lc := range lineChanges {
-		out = append(out, *lc)
+	if len(reqs) == 0 {
+		return nil, fmt.Errorf("没有要修改的字段")
 	}
-	sortLineChanges(out)
-	return &Result{
-		Data: newData, Changes: changes, NoOps: noOps, Lines: out, Encoding: encoding,
-		LineEnding: lineEnding, LineEndingDesc: lineEndingDesc, TotalLines: len(lines),
-	}, nil
-}
-
-func sortLineChanges(out []LineChange) {
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].LineNo < out[j-1].LineNo; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
+	assigns := make([]Assignment, len(reqs))
+	for i, r := range reqs {
+		assigns[i] = Assignment{
+			Selector: strconv.Itoa(r.Record), Field: r.Field, Value: r.Value,
+			Expr: fmt.Sprintf("#%d.%s=%s", r.Record, r.Field, r.Value),
 		}
 	}
-}
-
-func editOne(format string, line tableLine, lineEnc string, fd model.FieldDef,
-	fi, offset int, input, delim, quote, escape string) (oldRaw, newRaw string, newLine []byte, err error) {
-	if format == "fixed" {
-		enc := lineEnc
-		if fd.Encoding != "" {
-			enc = fd.Encoding
-		}
-		if fd.Length == nil {
-			return "", "", nil, fmt.Errorf("字段缺少 len")
-		}
-		length := *fd.Length
-		if offset < 0 || offset+length > len(line.Text) {
-			return "", "", nil, fmt.Errorf(
-				"字段在行内不完整（偏移 %d，长度 %d，行长 %d），记录可能被截断",
-				offset, length, len(line.Text))
-		}
-		oldRaw, err = decodeStrict(line.Text[offset:offset+length], enc)
-		if err != nil {
-			return "", "", nil, err
-		}
-		converted, err := protocolRaw(fd, input)
-		if err != nil {
-			return "", "", nil, err
-		}
-		newRaw, err = padFixed(converted, length, enc, oldRaw, fd.Type)
-		if err != nil {
-			return "", "", nil, err
-		}
-		if newRaw == oldRaw {
-			return oldRaw, oldRaw, line.Text, nil
-		}
-		newBytes, err := encodeStrict(newRaw, enc)
-		if err != nil {
-			return "", "", nil, err
-		}
-		if len(newBytes) != length {
-			return "", "", nil, fmt.Errorf("补位后 %d 字节 ≠ 字段长度 %d 字节", len(newBytes), length)
-		}
-		newLine = make([]byte, 0, len(line.Text))
-		newLine = append(newLine, line.Text[:offset]...)
-		newLine = append(newLine, newBytes...)
-		newLine = append(newLine, line.Text[offset+length:]...)
-		return oldRaw, newRaw, newLine, nil
-	}
-	text, err := decodeStrict(line.Text, lineEnc)
-	if err != nil {
-		return "", "", nil, err
-	}
-	spans := decode.SplitCSVSpans(text, delim, quote, escape)
-	if fi >= len(spans) {
-		return "", "", nil, fmt.Errorf("该行只有 %d 列，无法定位第 %d 列", len(spans), fi+1)
-	}
-	oldRaw = spans[fi].Value
-	newRaw, err = protocolRaw(fd, input)
-	if err != nil {
-		return "", "", nil, err
-	}
-	if newRaw == oldRaw {
-		return oldRaw, oldRaw, line.Text, nil
-	}
-	token, err := renderCSVCell(newRaw, spans[fi].Quoted, delim, quote)
-	if err != nil {
-		return "", "", nil, err
-	}
-	newText := text[:spans[fi].Start] + token + text[spans[fi].End:]
-	if got := decode.SplitCSVSpans(newText, delim, quote, escape); len(got) != len(spans) {
-		return "", "", nil, fmt.Errorf("修改后列数 %d ≠ 原列数 %d（值含分隔符/换行？）", len(got), len(spans))
-	}
-	newLine, err = encodeStrict(newText, lineEnc)
-	if err != nil {
-		return "", "", nil, err
-	}
-	return oldRaw, newRaw, newLine, nil
-}
-
-func fixedOffset(defs []model.FieldDef, fi int) (int, error) {
-	off := 0
-	for i := 0; i < fi; i++ {
-		if i >= len(defs) {
-			return 0, fmt.Errorf("字段序号 %d 超出范围", fi+1)
-		}
-		if defs[i].Length == nil {
-			return 0, fmt.Errorf("字段 %s 缺少 len", defs[i].Name)
-		}
-		off += *defs[i].Length
-	}
-	return off, nil
+	return d.Build(assigns, Strict)
 }
 
 func fieldDefs(s *spec.Spec, res *model.ParseResult) []model.FieldDef {
@@ -353,44 +764,65 @@ func quoteEscape(s *spec.Spec) (string, string) {
 	return quote, escape
 }
 
-func findRecord(res *model.ParseResult, index int) *model.Record {
-	for i := range res.Records {
-		if res.Records[i].Index == index {
-			return &res.Records[i]
+func fixedOffset(defs []model.FieldDef, fi int) (int, error) {
+	off := 0
+	for i := 0; i < fi; i++ {
+		if i >= len(defs) {
+			return 0, fmt.Errorf("字段序号 %d 超出范围", fi+1)
 		}
+		if defs[i].Length == nil {
+			return 0, fmt.Errorf("字段 %s 缺少 len", defs[i].Name)
+		}
+		off += *defs[i].Length
 	}
-	return nil
+	return off, nil
 }
 
-func resolveField(defs []model.FieldDef, sel string) (int, model.FieldDef, error) {
-	var hit = -1
+// resolveField finds a field by name, falling back to a 1-based column number
+// when no field has that name. An explicit column always means a column.
+func resolveField(defs []model.FieldDef, name string, column int) (int, model.FieldDef, error) {
+	if column > 0 {
+		if column > len(defs) {
+			return 0, model.FieldDef{}, fmt.Errorf("列序号 %d 超出范围（1-%d）", column, len(defs))
+		}
+		return column - 1, defs[column-1], nil
+	}
+	hit := -1
 	for i, fd := range defs {
-		if fd.Name != sel {
+		if fd.Name != name {
 			continue
 		}
 		if hit >= 0 {
-			return 0, model.FieldDef{}, fmt.Errorf("字段名 %q 重复，请改用列序号选择", sel)
+			return 0, model.FieldDef{}, fmt.Errorf("字段名 %q 重复，请改用列序号选择", name)
 		}
 		hit = i
 	}
 	if hit >= 0 {
 		return hit, defs[hit], nil
 	}
-	if n, err := strconv.Atoi(sel); err == nil {
+	if n, err := strconv.Atoi(name); err == nil {
 		if n < 1 || n > len(defs) {
 			return 0, model.FieldDef{}, fmt.Errorf("字段序号 %d 超出范围（1-%d）", n, len(defs))
 		}
 		return n - 1, defs[n-1], nil
 	}
-	return 0, model.FieldDef{}, fmt.Errorf("字段 %q 不存在（可用字段: %s）", sel, fieldNames(defs))
+	return 0, model.FieldDef{}, fmt.Errorf("字段 %q 不存在（可用字段: %s）", name, fieldNames(defs))
 }
 
 func fieldNames(defs []model.FieldDef) string {
+	if len(defs) == 0 {
+		return "无"
+	}
 	names := make([]string, len(defs))
 	for i, fd := range defs {
 		names[i] = fd.Name
 	}
 	return strings.Join(names, ", ")
+}
+
+type tableLine struct {
+	Text []byte
+	EOL  []byte
 }
 
 // buildLineTable splits the file into physical lines while preserving the BOM
@@ -499,55 +931,67 @@ func previewLine(line tableLine, enc string, fixed bool) string {
 	return text
 }
 
-func verify(origData, newData []byte, encoding, format, delimiter string, s *spec.Spec,
-	origRes *model.ParseResult, changes []Change, targetLines map[int]bool) error {
-	newRes, err := decode.Parse(textenc.StripBOM(newData), s, format, encoding, delimiter)
+// verify parses the rebuilt file again and proves that every changed field
+// reads back as intended, that the record count is unchanged, and that no line
+// other than the targeted ones differs by a single byte.
+func (d *Document) verify(newData []byte, changes []Change, targetLines map[int]bool) error {
+	newRes, err := decode.Parse(textenc.StripBOM(newData), d.Spec, d.Format, d.parseEnc, d.Delimiter)
 	if err != nil {
 		return fmt.Errorf("编辑结果回读失败: %v", err)
 	}
-	if len(newRes.Records) != len(origRes.Records) {
-		return fmt.Errorf("编辑结果记录数 %d ≠ 原记录数 %d", len(newRes.Records), len(origRes.Records))
+	if len(newRes.Records) != len(d.Res.Records) {
+		return fmt.Errorf("编辑结果记录数 %d ≠ 原记录数 %d", len(newRes.Records), len(d.Res.Records))
+	}
+	if (newRes.Header != nil) != (d.Res.Header != nil) || (newRes.Trailer != nil) != (d.Res.Trailer != nil) {
+		return fmt.Errorf("编辑结果改变了文件头/文件尾的存在性")
 	}
 	for _, ch := range changes {
-		rec := findRecord(newRes, ch.Record)
-		if rec == nil {
-			return fmt.Errorf("编辑结果缺少记录 #%d", ch.Record)
+		var fields []model.Field
+		switch ch.Part {
+		case Header:
+			fields = newRes.Header.Fields
+		case Trailer:
+			fields = newRes.Trailer.Fields
+		default:
+			if ch.Record < 1 || ch.Record > len(newRes.Records) ||
+				newRes.Records[ch.Record-1].Index != ch.Record {
+				return fmt.Errorf("编辑结果缺少%s", RecordLabel(ch.Part, ch.Record))
+			}
+			fields = newRes.Records[ch.Record-1].Fields
 		}
-		if ch.FieldNo-1 >= len(rec.Fields) {
-			return fmt.Errorf("编辑结果记录 #%d 缺少字段 %s", ch.Record, ch.FieldName)
+		if ch.FieldNo-1 >= len(fields) {
+			return fmt.Errorf("编辑结果%s缺少字段 %s", RecordLabel(ch.Part, ch.Record), ch.FieldName)
 		}
-		f := rec.Fields[ch.FieldNo-1]
+		f := fields[ch.FieldNo-1]
 		if f.Raw != ch.NewRaw {
-			return fmt.Errorf("编辑结果校验失败: 记录 #%d 字段 %s 原始值 %q ≠ %q",
-				ch.Record, ch.FieldName, f.Raw, ch.NewRaw)
+			return fmt.Errorf("编辑结果校验失败: %s字段 %s 原始值 %q ≠ %q",
+				RecordLabel(ch.Part, ch.Record), ch.FieldName, f.Raw, ch.NewRaw)
 		}
 		if f.Value != ch.NewValue {
-			return fmt.Errorf("编辑结果校验失败: 记录 #%d 字段 %s 显示值 %q ≠ %q",
-				ch.Record, ch.FieldName, f.Value, ch.NewValue)
+			return fmt.Errorf("编辑结果校验失败: %s字段 %s 显示值 %q ≠ %q",
+				RecordLabel(ch.Part, ch.Record), ch.FieldName, f.Value, ch.NewValue)
 		}
 	}
 
-	// Prove the "only the target line changed" invariant on the encoded bytes.
-	_, origLines, _, _, err := buildLineTable(origData, encoding)
+	// Prove the "only the target lines changed" invariant on the encoded bytes.
+	_, newLines, _, _, err := buildLineTable(newData, d.parseEnc)
 	if err != nil {
 		return err
 	}
-	_, newLines, _, _, err := buildLineTable(newData, encoding)
-	if err != nil {
-		return err
+	if len(newLines) != d.TotalLines {
+		return fmt.Errorf("编辑结果行数 %d ≠ 原行数 %d", len(newLines), d.TotalLines)
 	}
-	if len(newLines) != len(origLines) {
-		return fmt.Errorf("编辑结果行数 %d ≠ 原行数 %d", len(newLines), len(origLines))
-	}
-	for i := range origLines {
+	for i := range newLines {
 		if targetLines[i] {
-			if format == "fixed" && len(newLines[i].Text) != len(origLines[i].Text) {
+			if d.Format == "fixed" && len(newLines[i].Text) != len(d.orig[i].Text) {
 				return fmt.Errorf("编辑结果改动了定长记录行长 第 %d 行", i+1)
+			}
+			if !bytes.Equal(newLines[i].EOL, d.orig[i].EOL) {
+				return fmt.Errorf("编辑结果改动了目标行行尾 第 %d 行", i+1)
 			}
 			continue
 		}
-		if !bytes.Equal(newLines[i].Text, origLines[i].Text) ||
-			!bytes.Equal(newLines[i].EOL, origLines[i].EOL) {
+		if !bytes.Equal(newLines[i].Text, d.orig[i].Text) || !bytes.Equal(newLines[i].EOL, d.orig[i].EOL) {
 			return fmt.Errorf("编辑结果改动了非目标行 第 %d 行", i+1)
 		}
 	}

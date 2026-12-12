@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sv-web · 个人测试编辑器</title>
+<style>
+  :root {
+    --line: #d8dee6; --bg: #f6f7f9; --fg: #1f2328; --dim: #6b7280;
+    --accent: #0b7285; --ok: #2b8a3e; --bad: #c92a2a; --warn: #e67700;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--fg); background: var(--bg); }
+  header.bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .brand { font-weight: 700; }
+  .brand .sub { font-weight: 400; color: var(--dim); margin-left: 6px; }
+  .file { flex: 1; min-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-family: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; }
+  .info { padding: 8px 16px; color: var(--dim); background: #fff; border-bottom: 1px solid var(--line); }
+  main { padding: 16px; max-width: 1400px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  .card h3 { font-size: 14px; margin: 14px 0 6px; color: var(--dim); }
+  table.grid { border-collapse: collapse; }
+  table.grid th, table.grid td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+  table.grid th { background: #f1f3f5; font-weight: 600; white-space: nowrap; }
+  table.grid th.num, table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.grid td.mono, .mono, pre.diff { font-family: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; }
+  table.grid td.mono { white-space: pre; }
+  .alias { color: var(--dim); font-size: 12px; font-weight: 400; }
+  .dim { color: var(--dim); }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); }
+  .warn { color: var(--warn); }
+  button { font: inherit; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; color: inherit; }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { color: #adb5bd; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
+  button.link { border: 0; background: none; color: var(--accent); padding: 0 4px; }
+  input[type=text], select { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; }
+  input[type=text].mono { font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace; min-width: 160px; }
+  input:disabled { background: #f1f3f5; color: var(--dim); }
+  .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  .pager { display: flex; gap: 10px; align-items: center; margin-top: 10px; color: var(--dim); }
+  .row-label { width: 110px; color: var(--dim); }
+  .nowrap { white-space: nowrap; }
+  .failures { margin: 6px 0 0; padding-left: 18px; }
+  pre.diff { white-space: pre; overflow-x: auto; background: #f8f9fa; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0; }
+  .flash { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px; border-radius: 6px; background: #fff; border: 1px solid var(--line); box-shadow: 0 2px 10px rgba(0, 0, 0, .12); display: none; max-width: 80vw; white-space: pre-wrap; }
+  .flash.show { display: block; }
+  .flash.ok { border-color: var(--ok); color: var(--ok); }
+  .flash.bad { border-color: var(--bad); color: var(--bad); }
+</style>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">sv-web<span class="sub">个人测试编辑器</span></span>
+  <span id="file-name" class="file"></span>
+  <button id="btn-reload">重新加载</button>
+  <button id="btn-batch">批量修改</button>
+  <button id="btn-open">打开其他文件</button>
+</header>
+<div id="info" class="info"></div>
+<main id="app"></main>
+<div id="flash" class="flash"></div>
+
+<script>
+'use strict';
+
+// sv-web edits one server-side file at a time. Every validation, preview and
+// save goes through the same engine as `sv edit`; the page only collects input.
+const app = document.getElementById('app');
+const state = { root: '', path: '', version: '', info: null, offset: 0, limit: 200 };
+
+// ---------- small helpers ----------
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else if (key === 'value') node.value = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    if (child != null) node.append(child);
+  }
+  return node;
+}
+
+async function api(url, body) {
+  const init = body === undefined
+    ? {}
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const res = await fetch(url, init);
+  let data = null;
+  try { data = await res.json(); } catch (err) { /* a non-JSON failure */ }
+  if (!res.ok) {
+    const error = new Error((data && data.error) || res.status + ' ' + res.statusText);
+    error.status = res.status;
+    error.failures = (data && data.failures) || [];
+    throw error;
+  }
+  return data;
+}
+
+let flashTimer = null;
+function flash(text, kind) {
+  const box = document.getElementById('flash');
+  box.textContent = text;
+  box.className = 'flash show ' + (kind || '');
+  clearTimeout(flashTimer);
+  if (kind !== 'bad') flashTimer = setTimeout(() => box.classList.remove('show'), 4000);
+}
+
+// An error stays on screen until the user moves on, so it is not mistaken
+// for news about whatever comes next.
+function hideFlash() {
+  clearTimeout(flashTimer);
+  document.getElementById('flash').className = 'flash';
+}
+
+function partLabel(part, record) {
+  if (part === 'header') return '文件头';
+  if (part === 'trailer') return '文件尾';
+  return '记录 #' + record;
+}
+
+function report(err) {
+  const lines = [err.message];
+  for (const f of err.failures.slice(0, 10)) {
+    lines.push('  ' + partLabel(f.part, f.record) + '（行' + f.line + '）字段 ' + f.field + '：' + f.message);
+  }
+  flash(lines.join('\n'), 'bad');
+}
+
+function renderHeader() {
+  document.getElementById('file-name').textContent = state.path || '（未打开文件）';
+  const info = document.getElementById('info');
+  info.textContent = '';
+  const f = state.info;
+  if (!f) return;
+  const parts = [f.spec || '未匹配 spec', f.format_desc, f.encoding, f.line_ending_label, f.record_count + ' 条记录'];
+  if (f.has_header) parts.push('文件头 ' + f.header.fields.length + ' 项');
+  if (f.has_trailer) parts.push('文件尾 ' + f.trailer.fields.length + ' 项');
+  info.append(el('span', { text: parts.filter(Boolean).join(' · ') }));
+  if (f.spec_source) info.append(el('span', { class: 'dim', text: '　' + f.spec_source }));
+}
+
+// ---------- open ----------
+
+function showOpen(message) {
+  hideFlash();
+  state.info = null;
+  state.path = '';
+  state.offset = 0;
+  renderHeader();
+  history.replaceState(null, '', '/');
+  app.replaceChildren(el('div', { class: 'card' },
+    el('h2', { text: '打开文件' }),
+    message ? el('p', { class: 'bad', text: message }) : null,
+    el('p', { class: 'dim', text: '输入这台机器上的文件路径；按文件名自动匹配 spec，规则与 sv read 相同。' +
+      (state.root ? ' 相对路径相对 ' + state.root + '。' : '') }),
+    el('div', { class: 'actions' },
+      el('input', { type: 'text', id: 'open-path', class: 'mono', size: '70', placeholder: '/data/T2.333.2026.csv' }),
+      el('button', { class: 'primary', text: '打开', onclick: openTyped }))));
+  const input = document.getElementById('open-path');
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') openTyped(); });
+  input.focus();
+}
+
+async function openTyped() {
+  const path = document.getElementById('open-path').value.trim();
+  if (!path) return;
+  state.path = path;
+  state.offset = 0;
+  await showList();
+}
+
+// ---------- record list ----------
+
+async function loadFile() {
+  const f = await api('/api/file?path=' + encodeURIComponent(state.path) +
+    '&offset=' + state.offset + '&limit=' + state.limit);
+  state.info = f;
+  state.version = f.version;
+  return f;
+}
+
+async function showList() {
+  let f;
+  try {
+    f = await loadFile();
+  } catch (err) {
+    report(err);
+    if (err.status === 404 || err.status === 400) showOpen(err.message);
+    return;
+  }
+  history.replaceState(null, '', '/file?path=' + encodeURIComponent(state.path));
+  hideFlash();
+  renderHeader();
+  const cards = [];
+  if (f.has_header) cards.push(sectionCard(f.header, 0));
+  cards.push(recordsCard(f));
+  if (f.has_trailer) cards.push(sectionCard(f.trailer, -1));
+  app.replaceChildren(...cards);
+  window.scrollTo(0, 0);
+}
+
+function sectionCard(sec, n) {
+  return el('div', { class: 'card' },
+    el('h2', {},
+      sec.title,
+      el('span', { class: 'dim', text: '　行 ' + sec.line + '　' }),
+      el('button', { class: 'link', text: '[编辑]', onclick: () => showRecord(n) })),
+    el('table', { class: 'grid' },
+      el('tr', {}, ...sec.fields.map(x => el('th', { title: x.alias || '', text: x.name }))),
+      el('tr', {}, ...sec.fields.map(x => el('td', { class: 'mono', text: x.value })))));
+}
+
+function recordsCard(f) {
+  const card = el('div', { class: 'card' }, el('h2', { text: '体记录' }));
+  if (!f.records.length) {
+    card.append(el('p', { class: 'dim', text: '（没有体记录）' }));
+    return card;
+  }
+  const head = el('tr', {}, el('th', { class: 'num', text: '#' }),
+    ...f.fields.map(x => el('th', { title: (x.alias ? x.alias + ' · ' : '') + x.type_desc },
+      x.name, x.alias ? el('span', { class: 'alias', text: ' ' + x.alias }) : null)),
+    el('th', { text: '操作' }));
+  const rows = f.records.map(r => el('tr', {},
+    el('td', { class: 'num' + (r.warning ? ' warn' : ''), title: r.warning || '', text: String(r.record) }),
+    ...r.values.map(v => el('td', { class: 'mono', text: v })),
+    el('td', { class: 'nowrap' },
+      el('button', { class: 'link', text: '[编辑]', onclick: () => showRecord(r.record) }),
+      el('span', { class: 'dim', text: ' 行' + r.line }))));
+  card.append(el('table', { class: 'grid' }, el('thead', {}, head), el('tbody', {}, ...rows)));
+
+  const prev = el('button', { text: '上一页', onclick: () => { state.offset = Math.max(0, f.offset - f.limit); showList(); } });
+  prev.disabled = f.offset === 0;
+  const next = el('button', { text: '下一页', onclick: () => { state.offset = f.offset + f.limit; showList(); } });
+  next.disabled = f.offset + f.limit >= f.record_count;
+  const first = f.records[0].record;
+  const last = f.records[f.records.length - 1].record;
+  card.append(el('div', { class: 'pager' }, prev,
+    el('span', { text: '第 ' + first + '-' + last + ' 条 / 共 ' + f.record_count + ' 条' }), next));
+  if (f.warnings.length) {
+    const shown = f.warnings.slice(0, 5).map(w => '⚠ ' + w).join('　');
+    card.append(el('p', { class: 'warn', text: shown +
+      (f.warnings.length > 5 ? '　…共 ' + f.warnings.length + ' 条' : '') }));
+  }
+  return card;
+}
+
+// ---------- single record ----------
+
+let inputs = [];
+let statusCells = [];
+let currentRecord = 0;
+let validateTimer = null;
+let validateSeq = 0;
+
+function collect(n) {
+  const out = [];
+  for (const it of inputs) {
+    if (it.input.disabled || it.input.value === it.initial) continue;
+    out.push({ selector: String(n), field: it.field.name, column: 0, value: it.input.value });
+  }
+  return out;
+}
+
+function scheduleValidate() {
+  clearTimeout(validateTimer);
+  validateTimer = setTimeout(validate, 250);
+}
+
+// validate asks the server about the fields whose input differs from what the
+// form was opened with, and marks each one as writable, unchanged, or refused.
+async function validate() {
+  const seq = ++validateSeq;
+  const assigns = collect(currentRecord);
+  // Start from a clean slate; the note on a field outside the spec stays.
+  for (let i = 0; i < inputs.length; i++) {
+    if (inputs[i].input.disabled) continue;
+    statusCells[i].textContent = '';
+    statusCells[i].className = 'dim';
+  }
+  if (!assigns.length) return;
+  let res;
+  try {
+    res = await api('/api/preview', { path: state.path, version: state.version, assignments: assigns });
+  } catch (err) {
+    if (seq !== validateSeq) return;
+    if (err.failures.length) {
+      for (const f of err.failures) {
+        const cell = statusCells[f.field_no - 1];
+        if (cell) { cell.textContent = '✗ ' + f.message; cell.className = 'bad'; }
+      }
+    } else {
+      report(err);
+    }
+    return;
+  }
+  if (seq !== validateSeq) return;
+  const byField = new Map();
+  for (const c of res.changes) byField.set(c.field_no, c);
+  for (const c of res.noop) byField.set(c.field_no, null);
+  for (const a of assigns) {
+    const no = inputs.findIndex(it => it.field.name === a.field) + 1;
+    const cell = statusCells[no - 1];
+    const c = byField.get(no);
+    if (!cell || c === undefined) continue;
+    if (c === null) {
+      cell.textContent = '— 与当前值相同';
+      cell.className = 'dim';
+      continue;
+    }
+    let text = '✓ 写入 ' + c.new_raw;
+    if (c.pad) text += '（' + c.pad + '）';
+    if (c.token && c.token !== c.new_raw) text += '　单元格 ' + c.token;
+    cell.textContent = text;
+    cell.className = 'ok';
+  }
+}
+
+async function showRecord(n) {
+  let rec;
+  try {
+    rec = await api('/api/record?path=' + encodeURIComponent(state.path) + '&n=' + n);
+  } catch (err) {
+    report(err);
+    return;
+  }
+  history.replaceState(null, '', '/record/' + n + '?path=' + encodeURIComponent(state.path));
+  hideFlash();
+  currentRecord = n;
+  inputs = [];
+  statusCells = [];
+
+  const rows = rec.fields.map(f => {
+    let input;
+    if (f.options && f.options.length) {
+      input = el('select', {}, ...f.options.map(o => el('option', { value: o.key, text: o.key + ' = ' + o.label })));
+      input.value = f.raw;
+    } else {
+      input = el('input', { type: 'text', class: 'mono', value: f.value, spellcheck: 'false' });
+    }
+    if (!f.editable) input.disabled = true;
+    const status = el('td', { class: 'dim', text: f.editable ? '' : '不在 spec 声明内，无法修改' });
+    input.addEventListener('input', scheduleValidate);
+    inputs.push({ input, initial: input.value, field: f });
+    statusCells.push(status);
+    return el('tr', {},
+      el('td', { class: 'num', text: String(f.no) }),
+      el('td', { title: f.alias || '', text: f.name },
+        f.alias ? el('span', { class: 'alias', text: ' ' + f.alias }) : null),
+      el('td', { class: 'dim', text: f.type_desc }),
+      el('td', { class: 'mono' + (f.error ? ' bad' : ''), text: f.missing ? '— 未提供' : f.value },
+        !f.missing && f.raw !== f.value ? el('div', { class: 'dim', text: '原始 ' + f.raw }) : null),
+      el('td', {}, input, f.hint ? el('div', { class: 'dim', text: f.hint }) : null),
+      status);
+  });
+
+  // The form keeps its own inputs: coming back from a preview must not lose
+  // what was typed, so the card is detached rather than rebuilt.
+  const card = el('div', { class: 'card' },
+    el('h2', {}, rec.label,
+      el('span', { class: 'dim', text: '　行 ' + rec.line + '　' }),
+      el('button', { class: 'link', text: '[返回列表]', onclick: () => showList() })),
+    el('table', { class: 'grid' },
+      el('thead', {}, el('tr', {}, ...['#', '字段', '类型', '当前值', '新值', '校验'].map(h => el('th', { text: h })))),
+      el('tbody', {}, ...rows)),
+    el('div', { class: 'actions' },
+      el('button', { class: 'primary', text: '保存', onclick: () => saveAssignments(collect(n)) }),
+      el('button', { text: '预览', onclick: async () => {
+        const assigns = collect(n);
+        if (!assigns.length) { flash('没有修改', 'warn'); return; }
+        try {
+          showPreview(await api('/api/preview', { path: state.path, version: state.version, assignments: assigns }),
+            assigns, () => app.replaceChildren(card));
+        } catch (err) { report(err); }
+      } }),
+      el('button', { text: '取消', onclick: () => showList() }),
+      el('span', { class: 'dim', text: '修改在保存前只是暂存；保存时服务端会重新校验并原子写回。' })));
+  app.replaceChildren(card);
+  window.scrollTo(0, 0);
+}
+
+// ---------- batch ----------
+
+function showBatch() {
+  hideFlash();
+  const f = state.info;
+  if (!f || !f.fields.length) { flash('没有可批量修改的字段', 'warn'); return; }
+  history.replaceState(null, '', '/file?path=' + encodeURIComponent(state.path) + '&batch=1');
+
+  const field = el('select', {}, ...f.fields.map(x =>
+    el('option', { value: x.name, text: x.name + (x.alias ? '（' + x.alias + '）' : '') + ' · ' + x.type_desc })));
+  const scopeAll = el('input', { type: 'radio', name: 'scope', value: 'all', checked: '' });
+  const scopeRange = el('input', { type: 'radio', name: 'scope', value: 'range' });
+  const scopeList = el('input', { type: 'radio', name: 'scope', value: 'list' });
+  const rangeFrom = el('input', { type: 'text', class: 'mono', size: '6', value: '1' });
+  const rangeTo = el('input', { type: 'text', class: 'mono', size: '6', value: String(f.record_count) });
+  const listText = el('input', { type: 'text', class: 'mono', size: '16', placeholder: '1,3,5' });
+  const valueBox = el('td');
+  const summary = el('p', { class: 'dim', text: '选择字段、范围和新值后自动校验。' });
+  const failures = el('ul', { class: 'bad failures' });
+  // Applying is only offered once the batch has been checked and is clean.
+  const apply = el('button', { class: 'primary', text: '应用', disabled: '', onclick: async () => {
+    if (!valid) { flash('请先修正校验错误', 'warn'); return; }
+    if (!confirm('将把修改写回文件，确定？')) return;
+    await saveAssignments([assignment()]);
+  } });
+  let valueInput = null;
+  let valid = false;
+  function setValid(ok) {
+    valid = ok;
+    apply.disabled = !ok;
+  }
+
+  function selector() {
+    if (scopeRange.checked) return rangeFrom.value.trim() + '-' + rangeTo.value.trim();
+    if (scopeList.checked) return listText.value.trim();
+    return '*';
+  }
+  function assignment() {
+    return { selector: selector(), field: field.value, column: 0, value: valueInput ? valueInput.value : '' };
+  }
+  function renderValueInput() {
+    const fd = f.fields.find(x => x.name === field.value);
+    if (fd && fd.options && fd.options.length) {
+      valueInput = el('select', {}, ...fd.options.map(o => el('option', { value: o.key, text: o.key + ' = ' + o.label })));
+    } else {
+      valueInput = el('input', { type: 'text', class: 'mono', placeholder: fd ? fd.type_desc : '' });
+    }
+    valueInput.addEventListener('input', scheduleCheck);
+    valueBox.replaceChildren(valueInput);
+  }
+  let checkTimer = null;
+  function scheduleCheck() {
+    setValid(false);
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(check, 250);
+  }
+  async function check() {
+    summary.textContent = '校验中…';
+    summary.className = 'dim';
+    failures.replaceChildren();
+    try {
+      const res = await api('/api/batch/preview', Object.assign({ path: state.path, version: state.version }, assignment()));
+      const failed = res.failures.length;
+      const unchanged = res.noop.length;
+      summary.textContent = '校验：' + res.targets + ' 条命中 / ' + res.changed_lines + ' 条将修改 / ' +
+        unchanged + ' 条无变化 / ' + failed + ' 条失败';
+      summary.className = failed ? 'bad' : 'ok';
+      for (const x of res.failures.slice(0, 20)) {
+        failures.append(el('li', { text: partLabel(x.part, x.record) + '（行' + x.line + '）字段 ' + x.field + '：' + x.message }));
+      }
+      setValid(failed === 0);
+    } catch (err) {
+      summary.textContent = '✗ ' + err.message;
+      summary.className = 'bad';
+      setValid(false);
+    }
+  }
+
+  field.addEventListener('change', () => { renderValueInput(); scheduleCheck(); });
+  for (const c of [scopeAll, scopeRange, scopeList, rangeFrom, rangeTo, listText]) c.addEventListener('change', scheduleCheck);
+  for (const c of [rangeFrom, rangeTo, listText]) c.addEventListener('input', scheduleCheck);
+  renderValueInput();
+
+  // Like the record form, the panel is detached rather than rebuilt, so the
+  // field, range and value survive a round trip through the preview.
+  const card = el('div', { class: 'card' },
+    el('h2', {}, '批量修改',
+      el('button', { class: 'link', text: '[返回列表]', onclick: () => showList() })),
+    el('p', { class: 'dim', text: '同一字段写入同一个值。只作用于体记录；任何一条目标记录无法写入时整批不写。' }),
+    el('table', { class: 'grid' },
+      el('tr', {}, el('td', { class: 'row-label', text: '字段' }), el('td', {}, field)),
+      el('tr', {}, el('td', { class: 'row-label', text: '范围' }),
+        el('td', {},
+          el('label', { class: 'nowrap' }, scopeAll, ' 全部体记录　'),
+          el('label', { class: 'nowrap' }, scopeRange, ' 区间 ', rangeFrom, ' - ', rangeTo, '　'),
+          el('label', { class: 'nowrap' }, scopeList, ' 列表 ', listText))),
+      el('tr', {}, el('td', { class: 'row-label', text: '新值' }), valueBox)),
+    summary, failures,
+    el('div', { class: 'actions' },
+      el('button', { text: '预览', onclick: async () => {
+        try {
+          showPreview(await api('/api/preview', {
+            path: state.path, version: state.version, assignments: [assignment()] }), [assignment()],
+            () => app.replaceChildren(card));
+        } catch (err) { report(err); }
+      } }),
+      apply));
+  app.replaceChildren(card);
+  // An empty text value would mean "clear the field"; that is not worth a
+  // report until something was typed.
+  if (valueInput.value !== '') check();
+  window.scrollTo(0, 0);
+}
+
+// ---------- preview and save ----------
+
+function showPreview(res, assigns, back) {
+  const card = el('div', { class: 'card' }, el('h2', { text: '修改预览（未写入）' }));
+  if (!res.changes.length) {
+    card.append(el('p', { class: 'dim', text: '目标字段已是相同值，没有将修改的记录。' }));
+  } else {
+    const head = el('tr', {}, ...['#', '行', '字段', '原值', '新值', '原始值 → 写入'].map(h => el('th', { text: h })));
+    const rows = res.changes.map(c => el('tr', {},
+      el('td', { class: 'num', text: partLabel(c.part, c.record) }),
+      el('td', { class: 'num', text: String(c.line) }),
+      el('td', { text: c.field }),
+      el('td', { class: 'mono', text: c.old }),
+      el('td', { class: 'mono ok', text: c.new }),
+      el('td', { class: 'mono dim',
+        text: c.old_raw + ' → ' + c.new_raw + (c.pad ? '（' + c.pad + '）' : '') })));
+    card.append(el('table', { class: 'grid' }, el('thead', {}, head), el('tbody', {}, ...rows)));
+    card.append(el('p', { class: 'dim', text: '改写 ' + res.changed_lines + ' 行，其余 ' +
+      (res.total_lines - res.changed_lines) + ' 行保持原样' + (res.truncated ? '（列表过长，仅显示前一部分）' : '') + '。' }));
+    if (res.line_previews.length) {
+      const lines = [];
+      for (const l of res.line_previews) {
+        lines.push(el('div', { class: 'dim', text: '行' + l.line + ' 旧: ' + l.old }));
+        lines.push(el('div', { class: 'ok', text: '行' + l.line + ' 新: ' + l.new }));
+      }
+      card.append(el('h3', { text: '整行对比' }), el('pre', { class: 'diff' }, ...lines));
+    }
+  }
+  card.append(el('div', { class: 'actions' },
+    el('button', { class: 'primary', text: '确认写入', onclick: () => saveAssignments(assigns) }),
+    el('button', { text: '返回修改', onclick: back })));
+  app.replaceChildren(card);
+  window.scrollTo(0, 0);
+}
+
+async function saveAssignments(assigns) {
+  if (!assigns.length) { flash('没有修改', 'warn'); return; }
+  try {
+    const res = await api('/api/save', { path: state.path, version: state.version, assignments: assigns });
+    if (res.version) state.version = res.version;
+    // The list clears old messages, so the outcome is shown after it.
+    await showList();
+    flash(res.changed ? '✓ 已写入 ' + res.changed_lines + ' 行' : '· 目标字段已是相同值，文件未改动', 'ok');
+  } catch (err) {
+    report(err);
+  }
+}
+
+// ---------- start ----------
+
+document.getElementById('btn-reload').addEventListener('click', () => { if (state.path) showList(); });
+document.getElementById('btn-batch').addEventListener('click', showBatch);
+document.getElementById('btn-open').addEventListener('click', () => showOpen());
+
+(async function init() {
+  const url = new URL(location.href);
+  const record = url.pathname.match(/^\/record\/(-?\d+)$/);
+  let startup = { path: '', root: '' };
+  try { startup = await api('/api/startup'); } catch (err) { /* the open form still works */ }
+  state.root = startup.root || '';
+  state.path = url.searchParams.get('path') || startup.path || '';
+  if (!state.path) { showOpen(); return; }
+  try {
+    await loadFile();
+    if (record) {
+      await showRecord(parseInt(record[1], 10));
+    } else if (url.searchParams.get('batch')) {
+      showBatch();
+    } else {
+      await showList();
+    }
+  } catch (err) {
+    showOpen(err.message);
+  }
+})();
+</script>
+</body>
+</html>

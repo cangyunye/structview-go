@@ -2,6 +2,7 @@ package edit
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -98,20 +99,25 @@ func protocolRaw(fd model.FieldDef, input string) (string, error) {
 		}
 		return strings.ToUpper(h), nil
 	case "enum":
-		if fd.Map != nil {
+		// An enum with a map has a closed set of values. Reading is lenient
+		// about unknown keys, but writing one would store what the spec says
+		// can never occur, so it is refused like any other type error.
+		if len(fd.Map) > 0 {
 			if _, ok := fd.Map[s]; ok {
 				return s, nil
 			}
 			key, hits := "", 0
-			for _, k := range fd.MapOrder {
+			for _, k := range EnumKeys(fd) {
 				if fd.Map[k] == s {
 					key, hits = k, hits+1
 				}
 			}
-			if hits == 1 {
+			switch hits {
+			case 1:
 				return key, nil
-			}
-			if hits > 1 {
+			case 0:
+				return "", fmt.Errorf("%q 不是 %s 的可选值（可写键或显示值：%s）", s, fd.Name, strings.Join(EnumOptions(fd), "、"))
+			default:
 				return "", fmt.Errorf("枚举显示值 %q 对应多个键，请直接写键", s)
 			}
 		}
@@ -121,29 +127,62 @@ func protocolRaw(fd model.FieldDef, input string) (string, error) {
 	}
 }
 
+// EnumKeys lists the keys of an enum field in the order the spec declares
+// them, or sorted when it declares none.
+func EnumKeys(fd model.FieldDef) []string {
+	keys := fd.MapOrder
+	if len(keys) == 0 {
+		for k := range fd.Map {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+	}
+	return keys
+}
+
+// EnumOptions lists an enum field as "key=label", for hints and errors.
+func EnumOptions(fd model.FieldDef) []string {
+	keys := EnumKeys(fd)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+fd.Map[k])
+	}
+	return out
+}
+
 // padFixed pads raw to exactly length bytes. It follows the original field's
 // padding style when possible (trailing spaces, leading spaces, or leading
 // zeros), falling back to the protocol convention: numeric left-padded with
-// zero, text right-padded with spaces.
-func padFixed(raw string, length int, enc, origRaw, typ string) (string, error) {
+// zero, text right-padded with spaces. An empty value clears the field and is
+// always padded with spaces. The note describes the padding applied and is
+// empty when the value already fit.
+func padFixed(raw string, length int, enc, origRaw, typ string) (string, string, error) {
 	cur, err := encodeStrict(raw, enc)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if len(cur) > length {
-		return "", fmt.Errorf("值 %q 编码后 %d 字节，超过字段长度 %d 字节", raw, len(cur), length)
+		return "", "", fmt.Errorf("值 %q 编码后 %d 字节，超过字段长度 %d 字节", raw, len(cur), length)
 	}
 	if len(cur) == length {
-		return raw, nil
+		return raw, "", nil
 	}
 	side, pad := paddingStyle(origRaw, typ)
+	if raw == "" {
+		// Clearing a field pads with spaces whatever the old style was.
+		side, pad = "right", ' '
+	} else if side == "left" && pad == '0' && strings.Contains(raw, ".") {
+		// An explicit decimal is never zero-padded on the left: "0.5" would
+		// turn into "00000.5".
+		side, pad = "right", ' '
+	}
 	unit, err := encodeStrict(string(pad), enc)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	rem := length - len(cur)
 	if len(unit) == 0 || rem%len(unit) != 0 {
-		return "", fmt.Errorf("字段长度 %d 字节与补位字符宽度不匹配", length)
+		return "", "", fmt.Errorf("字段长度 %d 字节与补位字符宽度不匹配", length)
 	}
 	n := rem / len(unit)
 	var padded string
@@ -161,12 +200,24 @@ func padFixed(raw string, length int, enc, origRaw, typ string) (string, error) 
 	}
 	out, err := encodeStrict(padded, enc)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if len(out) != length {
-		return "", fmt.Errorf("补位后 %d 字节 ≠ 字段长度 %d 字节", len(out), length)
+		return "", "", fmt.Errorf("补位后 %d 字节 ≠ 字段长度 %d 字节", len(out), length)
 	}
-	return padded, nil
+	return padded, padNote(side, pad, length), nil
+}
+
+// padNote words the padding the way the summaries show it: "左补 0 至 7B".
+func padNote(side string, pad byte, length int) string {
+	where := "右"
+	if side == "left" {
+		where = "左"
+	}
+	if pad == ' ' {
+		return fmt.Sprintf("%s补空格至 %dB", where, length)
+	}
+	return fmt.Sprintf("%s补 %s 至 %dB", where, string(pad), length)
 }
 
 func paddingStyle(origRaw, typ string) (string, byte) {

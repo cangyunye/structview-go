@@ -2,8 +2,8 @@
 # 总笔数/总金额为声明值，当前仅展示不与体自动核对；用 sv gen 造数时可写 sample 固定取值
 name: 清算头
 fields:
-  - {name: 文件标识, type: str}
-  - {name: 机构号,   type: str}
-  - {name: 业务月份, type: str}
-  - {name: 总笔数,   type: int}
-  - {name: 总金额,   type: dec, scale: 2}
+  - {name: 文件标识, alias: FILE_ID,       type: str}
+  - {name: 机构号,   alias: ORG_CODE,      type: str}
+  - {name: 业务月份, alias: BUS_MONTH,     type: str}
+  - {name: 总笔数,   alias: TOTAL_COUNT,   type: int}
+  - {name: 总金额,   alias: TOTAL_AMOUNT,  type: dec, scale: 2}

@@ -3,10 +3,8 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,14 +12,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
 
-	"github.com/cangyunye/structview-go/config"
-	"github.com/cangyunye/structview-go/decode"
 	"github.com/cangyunye/structview-go/detect"
-	"github.com/cangyunye/structview-go/edit"
 	"github.com/cangyunye/structview-go/model"
+	"github.com/cangyunye/structview-go/open"
 	"github.com/cangyunye/structview-go/render"
 	"github.com/cangyunye/structview-go/spec"
-	"github.com/cangyunye/structview-go/textenc"
 )
 
 var errFlag = errors.New("flag error")
@@ -31,7 +26,7 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {
@@ -65,7 +60,7 @@ func newRoot() *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usageError{msg: err.Error()}
 	})
-	root.AddCommand(newReadCmd(), newDetectCmd(), newSpecCmd())
+	root.AddCommand(newReadCmd(), newEditCmd(), newDetectCmd(), newSpecCmd())
 	return root
 }
 
@@ -79,8 +74,6 @@ type readOptions struct {
 	perLine   int
 	noColor   bool
 	noTUI     bool
-	edits     []string
-	dryRun    bool
 }
 
 func newReadCmd() *cobra.Command {
@@ -102,9 +95,6 @@ func newReadCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.raw, "raw", false, "显示原始值，不做类型格式化")
 	cmd.Flags().IntVar(&opts.perLine, "per-line", 0, "table 视图每行字段数（缺省按终端宽度自动估算；0=不分段）")
 	cmd.Flags().VarP(&records, "records", "r", "只看指定记录（如 1-5,8）")
-	cmd.Flags().StringArrayVar(&opts.edits, "edit", nil,
-		"修改指定记录的值：<序号>.<字段>=<值>，可重复（如 3.交易金额=20000）")
-	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "配合 --edit：只预览修改，不写回文件")
 	cmd.Flags().BoolVar(&opts.noColor, "no-color", false, "禁用彩色输出")
 	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "禁用交互式 TUI（管道/重定向会自动禁用；环境变量 SV_NO_TUI 非空时同效）")
 	return cmd
@@ -131,97 +121,26 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 		return usageError{msg: fmt.Sprintf("无效的 --view: %s", opts.view)}
 	}
 
-	editReqs, err := parseEditFlags(opts.edits)
+	f, err := open.Open(path, open.Options{
+		Proto:     opts.proto,
+		Format:    opts.format,
+		Delimiter: opts.delimiter,
+		Encoding:  opts.encoding,
+	})
 	if err != nil {
 		return err
 	}
-	if opts.dryRun && len(editReqs) == 0 {
-		return usageError{msg: "--dry-run 需配合 --edit 使用"}
-	}
-	if len(editReqs) > 0 && path == "-" {
-		return usageError{msg: "--edit 需要文件路径，不能编辑 stdin"}
-	}
-
-	data, filename, matchName, err := readInput(path)
-	if err != nil {
-		return err
-	}
-	s, source, err := resolveSpec(matchName, opts.proto)
-	if err != nil {
-		return err
-	}
-
-	specEnc := ""
-	if s != nil {
-		specEnc = s.Encoding
-	}
-	enc, encNotes := textenc.Resolve(specEnc, opts.encoding, data)
-
-	format := opts.format
-	var det *detect.Detection
-	if format == "auto" {
-		if s != nil {
-			format = s.Format
-		} else {
-			format = ""
-		}
-	}
-	if format == "" {
-		d := detect.Detect(data)
-		det = &d
-		format = d.Fmt
-		if format == "generic" {
-			format = "delimited"
-		}
-	}
-	if format == "json" {
-		return fmt.Errorf("Go 精简版未启用 JSON 解析（format: json）；本版只保留定长/分隔符配置驱动解析")
-	}
-	if format == "fixed" && s == nil {
-		return fmt.Errorf("定长解析需要 spec：用 -p 指定，或将 spec 放入 specs/ 目录按文件名匹配")
-	}
-	generic := s == nil && format == "delimited"
-
-	delimiter := opts.delimiter
-	if delimiter == "" && s != nil {
-		delimiter = s.Delimiter
-	}
-	if delimiter == "" && format == "delimited" && det != nil {
-		delimiter = det.Delimiter
-	}
-
-	if len(editReqs) > 0 {
-		er, err := edit.Apply(data, s, format, enc, delimiter, editReqs)
-		if err != nil {
-			return err
-		}
-		if err := printEditResult(path, er, opts.dryRun, opts.noColor); err != nil {
-			return err
-		}
-		if opts.dryRun || len(er.Changes) == 0 {
-			return nil
-		}
-		return writeFileAtomic(path, er.Data)
-	}
-
-	res, err := decode.Parse(data, s, format, enc, delimiter)
-	if err != nil {
-		return err
-	}
-	if generic {
-		res.Fmt = "generic"
-	}
-	res.LineEnding, _ = detect.DetectLineEnding(data, res.Encoding)
+	res := f.Res
 	if res.LineEnding == "mixed" {
 		res.Warnings = append(res.Warnings, "行尾混用 CRLF/LF/CR（对账文件通常要求统一行尾），已按各自行尾正常切分")
 	}
 
 	var extra []string
-	if source != "" {
-		extra = append(extra, "spec 来源: "+source)
+	if f.SpecSource != "" {
+		extra = append(extra, "spec 来源: "+f.SpecSource)
 	}
-	extra = append(extra, encNotes...)
-	if generic {
+	extra = append(extra, f.EncNotes...)
+	if f.Generic {
 		extra = append(extra, "未匹配到 spec，使用兜底解析；可先运行 sv detect 查看识别详情")
 	}
 
@@ -241,13 +160,13 @@ func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordR
 		perLine = &v
 	}
 	return render.Show(os.Stdout, res, render.Options{
-		Filename:   filename,
+		Filename:   f.Filename,
 		View:       opts.view,
 		Raw:        opts.raw,
 		PerLine:    perLine,
 		NoColor:    opts.noColor,
 		NoTUI:      noTUI(opts.noTUI),
-		Data:       data,
+		Data:       f.Data,
 		ExtraLines: extra,
 	})
 }
@@ -267,12 +186,12 @@ func newDetectCmd() *cobra.Command {
 }
 
 func runDetect(path string, noColor bool) error {
-	data, filename, matchName, err := readInput(path)
+	data, filename, matchName, err := open.ReadInput(path)
 	if err != nil {
 		return err
 	}
 	det := detect.Detect(data)
-	s, source, err := resolveSpec(matchName, "")
+	s, specSource, err := open.ResolveSpec(matchName, "")
 	if err != nil {
 		return err
 	}
@@ -347,7 +266,7 @@ func runDetect(path string, noColor bool) error {
 		return err
 	}
 	if s != nil {
-		if err := line("spec", s.Name+" ← "+source, false); err != nil {
+		if err := line("spec", s.Name+" ← "+specSource, false); err != nil {
 			return err
 		}
 	} else {
@@ -485,63 +404,6 @@ func (r *recordRange) Set(s string) error {
 	r.active = true
 	r.set = set
 	return nil
-}
-
-func readInput(path string) ([]byte, string, string, error) {
-	if path == "-" {
-		data, err := io.ReadAll(os.Stdin)
-		return data, "stdin", "-", err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, "", "", fmt.Errorf("文件不存在: %s", path)
-		}
-		return nil, "", "", err
-	}
-	return data, filepath.Base(path), path, nil
-}
-
-func resolveSpec(matchName, proto string) (*spec.Spec, string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, "", err
-	}
-	if proto != "" {
-		// Explicit --proto paths stay relative to the caller's cwd.
-		s, err := spec.LoadSpec(resolvePath(cwd, proto))
-		if err != nil {
-			return nil, "", err
-		}
-		return s, "CLI --proto " + proto, nil
-	}
-	exe, _ := os.Executable()
-	base := config.FindBase(exe, cwd)
-	cfg, err := config.Load(base)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, ov := range cfg.Overrides {
-		if spec.MatchGlob(ov.Glob, filepath.Base(matchName)) {
-			s, err := spec.LoadSpec(resolvePath(base, ov.Spec))
-			if err != nil {
-				return nil, "", err
-			}
-			return s, fmt.Sprintf("项目配置 overrides['%s'] → %s", ov.Glob, ov.Spec), nil
-		}
-	}
-	s, _ := spec.FindSpec(matchName, cfg.SearchDirs(base))
-	if s != nil {
-		return s, "spec match: " + s.Path, nil
-	}
-	return nil, "", nil
-}
-
-func resolvePath(base, p string) string {
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
-	}
-	return filepath.Join(base, p)
 }
 
 func repr(s string) string {
