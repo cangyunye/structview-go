@@ -41,7 +41,7 @@ func TestTableSegmentationPerLine(t *testing.T) {
 func TestTableAutoNarrow(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	var buf bytes.Buffer
-	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", NoColor: true}); err != nil {
+	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", View: "table", NoColor: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "接上 · 字段") {
@@ -52,7 +52,7 @@ func TestTableAutoNarrow(t *testing.T) {
 func TestTableAutoWideFitsOneBlock(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	var buf bytes.Buffer
-	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", NoColor: true}); err != nil {
+	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", View: "table", NoColor: true}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "接上") {
@@ -64,7 +64,7 @@ func TestTablePerLineZeroDisablesSegmentation(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	zero := 0
 	var buf bytes.Buffer
-	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", NoColor: true, PerLine: &zero}); err != nil {
+	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", View: "table", NoColor: true, PerLine: &zero}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "接上") {
@@ -91,6 +91,18 @@ func TestForceColorHasANSI(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "\x1b[") {
 		t.Fatal("expected ANSI escapes with FORCE_COLOR")
+	}
+}
+
+// TestDefaultViewIsDetail pins the zero view: sv read shows detail unless
+// asked otherwise.
+func TestDefaultViewIsDetail(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", NoColor: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "解析值") || strings.Contains(buf.String(), "接上") {
+		t.Fatalf("the zero view is not detail:\n%s", buf.String())
 	}
 }
 

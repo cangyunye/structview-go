@@ -48,7 +48,7 @@ func TestShowWidthFollowsTerminalBehindStderr(t *testing.T) {
 	t.Setenv("COLUMNS", "")
 	show := func() string {
 		var buf bytes.Buffer
-		if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", NoColor: true}); err != nil {
+		if err := Show(&buf, sampleWide(), Options{Filename: "demo.csv", View: "table", NoColor: true}); err != nil {
 			t.Fatal(err)
 		}
 		return buf.String()

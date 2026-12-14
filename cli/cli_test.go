@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func capture(t *testing.T, args ...string) (string, error) {
@@ -16,14 +19,20 @@ func capture(t *testing.T, args ...string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Read while the command runs: output larger than the pipe buffer (the
+	// detail view's field tables reach it) would otherwise deadlock.
+	read := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		read <- string(data)
+	}()
 	os.Stdout = w
 	root := newRoot()
 	root.SetArgs(args)
 	runErr := root.Execute()
 	_ = w.Close()
 	os.Stdout = old
-	data, _ := io.ReadAll(r)
-	return string(data), runErr
+	return <-read, runErr
 }
 
 func TestRecordRange(t *testing.T) {
@@ -69,7 +78,7 @@ fields:
 func TestReadWithProtoAndSegments(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	specPath, dataPath := setupReadFixture(t)
-	out, err := capture(t, "read", dataPath, "-p", specPath, "--per-line", "2")
+	out, err := capture(t, "read", dataPath, "-p", specPath, "-t", "table", "--per-line", "2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +98,91 @@ func TestReadRecordFilter(t *testing.T) {
 	}
 	if !strings.Contains(out, "1 条记录") || !strings.Contains(out, "2026-01-02") || strings.Contains(out, "2026-01-01") {
 		t.Fatalf("unexpected filtered output:\n%s", out)
+	}
+}
+
+// renderStructured is the part of the json/yaml view the tests read back.
+type renderStructured struct {
+	Encoding string `json:"encoding" yaml:"encoding"`
+	Records  []struct {
+		Fields []struct {
+			Name  string `json:"name" yaml:"name"`
+			Value string `json:"value" yaml:"value"`
+		} `json:"fields" yaml:"fields"`
+	} `json:"records" yaml:"records"`
+}
+
+// TestReadView pins the view `sv read` shows: detail by default, then what
+// SV_VIEW says, then what --view says.
+func TestReadView(t *testing.T) {
+	t.Setenv("COLUMNS", "200")
+	specPath, dataPath := setupReadFixture(t)
+	isDetail := func(out string) bool { return strings.Contains(out, "解析值") }
+
+	t.Setenv("SV_VIEW", "")
+	out, err := capture(t, "read", dataPath, "-p", specPath, "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isDetail(out) {
+		t.Fatalf("the default view is not detail:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "table")
+	out, err = capture(t, "read", dataPath, "-p", specPath, "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isDetail(out) {
+		t.Fatalf("SV_VIEW=table still showed detail:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "detail")
+	out, err = capture(t, "read", dataPath, "-p", specPath, "-t", "table", "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isDetail(out) {
+		t.Fatalf("--view lost to SV_VIEW:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "hex")
+	out, err = capture(t, "read", dataPath, "-p", specPath, "--no-color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "00000000") || isDetail(out) {
+		t.Fatalf("SV_VIEW=hex did not show the hex dump:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "json")
+	out, err = capture(t, "read", dataPath, "-p", specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid([]byte(out)) || !strings.Contains(out, `"encoding": "utf-8"`) {
+		t.Fatalf("SV_VIEW=json did not print JSON:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "table")
+	out, err = capture(t, "read", dataPath, "-p", specPath, "-t", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc renderStructured
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("-t yaml lost to SV_VIEW or is not YAML: %v\n%s", err, out)
+	}
+	if len(doc.Records) == 0 || doc.Records[0].Fields[0].Value == "" {
+		t.Fatalf("yaml view has no records:\n%s", out)
+	}
+
+	t.Setenv("SV_VIEW", "bogus")
+	if _, err := capture(t, "read", dataPath, "-p", specPath); err == nil || !strings.Contains(err.Error(), "SV_VIEW") {
+		t.Fatalf("err = %v, want an error naming SV_VIEW", err)
+	}
+	if _, err := capture(t, "read", dataPath, "-p", specPath, "-t", "bogus"); err == nil || !strings.Contains(err.Error(), "--view") {
+		t.Fatalf("err = %v, want an error naming --view", err)
 	}
 }
 
@@ -123,7 +217,7 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out) != "sv 0.5.0" {
+	if strings.TrimSpace(out) != "sv 0.6.0" {
 		t.Fatalf("version output = %q", out)
 	}
 }
@@ -171,7 +265,7 @@ func TestReadAllowShortDetail(t *testing.T) {
 func TestReadAllowShortTable(t *testing.T) {
 	t.Setenv("COLUMNS", "200")
 	specPath, dataPath := writeFixedShortFixture(t)
-	out, err := capture(t, "read", dataPath, "-p", specPath, "--no-color")
+	out, err := capture(t, "read", dataPath, "-p", specPath, "-t", "table", "--no-color")
 	if err != nil {
 		t.Fatal(err)
 	}

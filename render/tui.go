@@ -118,9 +118,9 @@ type tuiModel struct {
 }
 
 func newTUIModel(p *Printer, res *model.ParseResult, opts Options) tuiModel {
-	mode := "table"
-	if opts.View == "detail" {
-		mode = "detail"
+	mode := "detail"
+	if opts.View == "table" {
+		mode = "table"
 	}
 	m := tuiModel{
 		res:      res,

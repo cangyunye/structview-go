@@ -20,7 +20,7 @@ sv read <file>                # 主力：自动识别协议+编码并美化打�
   -f, --format fixed|delimited|auto   # 强制解析器（json 在 Go 版会明确报错）
   -d, --delimiter '|'         # 强制分隔符（配合 delimited）
   -e, --encoding gbk|utf-8|gb18030|auto    # 强制编码，覆盖 spec 声明
-  -t, --view table|detail|hex # 输出形态，默认 table；detail 看解析值/类型/字节偏移对照
+  -t, --view table|detail|hex|json|yaml # 输出形态，默认 detail（看解析值/类型/字节偏移）；json/yaml 给程序读；SV_VIEW 环境变量可改，-t 优先
   --per-line N                # table 每行字段数：缺省按终端宽度自动估算；0=不分段
   --raw                       # 不做类型格式化，显示原始值
   --no-color                  # 强制无色（也可用 NO_COLOR/FORCE_COLOR 环境变量控制）
@@ -34,7 +34,7 @@ cat resp.txt | sv read -      # stdin
 
 退出码：`0` 成功；`1` 数据/校验错误；`2` 用法错误。
 
-## detail 视图显示约定（-t detail）
+## detail 视图显示约定（缺省视图，-t table 可切表格）
 
 每条记录一个字段块，列为 `# / 字段（name · alias）/ 原始值 / 解析值 / 类型 / [偏移]`（偏移列仅定长协议出现）：
 
@@ -52,9 +52,32 @@ cat resp.txt | sv read -      # stdin
 - **偏移**：`[start,end)` 左闭右开字节区间，对照协议文档逐字段核对切分
 - **配色**：int 蓝、dec 品红、date/time 绿、hex 青、enum 黄、str 默认色（table 的值同样按类型着色）；原始值、`(字节数)`、偏移暗淡；解析错误红色。管道/重定向自动无色；`NO_COLOR=1` 强制无色；`FORCE_COLOR=1` 管道中强制彩色；`--no-color` 优先级最高
 
+## 结构化输出（-t json / -t yaml）
+
+`-t json` / `-t yaml` 把整次解析输出为一个 JSON / YAML 文档，供 `jq`、脚本或入库使用。始终 UTF-8（终端 locale 是 GBK 也一样），没有表头/颜色/TUI；备注与警告在文档里。
+
+```json
+{
+  "file": "T2.333.2026.csv", "spec": "T2 清算文件",
+  "format": "delimited", "encoding": "gbk", "line_ending": "dos", "delimiter": "|",
+  "header":  {"name": "清算头", "fields": [{"name": "文件标识", "alias": "FILE_ID", "type": "str", "raw": "H", "value": "H"}]},
+  "records": [{"index": 1, "line": 2, "fields": [
+    {"name": "商户号", "alias": "MERCHANT_ID", "type": "str", "raw": "M00012345", "value": "M00012345"},
+    {"name": "交易金额", "alias": "TXN_AMT", "type": "dec", "raw": "10050", "value": "100.50", "scale": 2}
+  ]}],
+  "trailer": {"name": "清算尾", "fields": [{"name": "校验码", "type": "hex", "raw": "A1B2", "value": "A1B2"}]},
+  "warnings": ["行尾混用 CRLF/LF/CR"],
+  "notes": ["spec 来源: spec match: specs/t2-333.yaml"]
+}
+```
+
+- 字段同时有 `raw`（文件原始文本，未 trim）和 `value`（展示值）；定长带 `offset`/`length`，`dec` 带 `scale`，`allow_short` 缺失字段带 `missing: true`，解析错误带 `error`
+- `records` 总是数组（无记录为 `[]`），`-r` 过滤照常生效；`header`/`trailer`/`delimiter` 等按情况省略
+- 与 `sv edit --json`（修改摘要）无关；YAML 为 2 空格缩进
+
 ## 交互视图与分段（TTY）
 
-table/detail 在 stdin、stdout 都是终端时自动进入 bubbletea 交互视图（alt-screen；退出后把最后一帧回显到 scrollback 再输出 trailer/警告）：
+table/detail 在 stdin、stdout 都是终端时自动进入 bubbletea 交互视图（缺省进 detail；alt-screen，退出后把最后一帧回显到 scrollback 再输出 trailer/警告）：
 
 | 按键 | table | detail |
 |---|---|---|
@@ -323,7 +346,7 @@ sv-web --root /data                                 # 不带文件：在页面�
 1. **读协议文档**，确认：编码、记录切分方式（定长/分隔符）、字段表（名称/长度/类型/小数位/枚举值）
 2. **写 spec** 到 `specs/` 目录，`match` 写上文件名规律（需要时加 `alias` 译名）
 3. **校验**：`sv spec check specs/xxx.yaml`
-4. **解析真实文件**：`sv read 实际文件`（按 match 自动匹配）；字段对不齐时用 `-t detail` 看类型、字节偏移与解析值+实际字节数，对照协议文档修 spec
+4. **解析真实文件**：`sv read 实际文件`（按 match 自动匹配；缺省就是 detail，可直接看类型、字节偏移与解析值+实际字节数）；要紧凑表格用 `-t table`，对照协议文档修 spec
 5. **造测试数据**：Go 版没有 `sv gen`。用 Python 版 `sv gen --spec ... --count 5 --seed 1` 生成，或手写几行样例；生成/手写后用 `sv read` 回读确认 spec 自洽
 6. 协议变更时：只改 spec 的 `fields`，无需动任何代码
 
@@ -331,6 +354,9 @@ sv-web --root /data                                 # 不带文件：在页面�
 
 | 场景 | 用法 |
 |---|---|
+| 想看紧凑表格 / 想核对原始字节 | `-t table` / `-t hex`（缺省是 detail） |
+| 想把解析结果交给别的程序 | `-t json`（配 `jq`）或 `-t yaml`；始终 UTF-8，`records[].fields[]` 带 raw 与展示值 |
+| 想长期换缺省视图 | `SV_VIEW=table`（或 `detail`/`hex`/`json`/`yaml`），`-t` 仍然优先 |
 | 文件名与 spec 的 match 冲突 | `sv read f -p 正确的spec.yaml` |
 | 字段太多表格被挤压看不清 | 缺省按终端宽度自动估算每行字段数并分段；`--per-line N` 固定，`--per-line 0` 恢复单表 |
 | 记录太多，一次刷屏 | TTY 下自动进入交互视图按页浏览；管道输出完整结果；脚本里用 `-r/--records` 缩小范围 |

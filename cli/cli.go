@@ -27,7 +27,7 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {
@@ -100,7 +100,7 @@ func newReadCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.format, "format", "f", "auto", "强制解析器：auto/fixed/delimited/json")
 	cmd.Flags().StringVarP(&opts.delimiter, "delimiter", "d", "", "强制分隔符（配合 delimited）")
 	cmd.Flags().StringVarP(&opts.encoding, "encoding", "e", "", "强制编码，覆盖 spec 声明（如 gbk/utf-8/auto）")
-	cmd.Flags().StringVarP(&opts.view, "view", "t", "table", "输出形态：table/detail/hex")
+	cmd.Flags().StringVarP(&opts.view, "view", "t", "detail", "输出形态：table/detail/hex/json/yaml（缺省 detail，环境变量 SV_VIEW 可改）")
 	cmd.Flags().BoolVar(&opts.raw, "raw", false, "显示原始值，不做类型格式化")
 	cmd.Flags().IntVar(&opts.perLine, "per-line", 0, "table 视图每行字段数（缺省按终端宽度自动估算；0=不分段）")
 	cmd.Flags().VarP(&records, "records", "r", "只看指定记录（如 1-5,8）")
@@ -118,16 +118,35 @@ func noTUI(flag bool) bool {
 	return flag || os.Getenv(envNoTUI) != ""
 }
 
+// envView names the view `sv read` shows when --view is not given.
+const envView = "SV_VIEW"
+
+// readView resolves the view of `sv read`: --view wins over SV_VIEW, which
+// wins over the default, detail.
+func readView(cmd *cobra.Command, flagValue string) (string, error) {
+	view, source := flagValue, "--view"
+	if !cmd.Flags().Changed("view") {
+		if v := os.Getenv(envView); v != "" {
+			view, source = v, envView
+		}
+	}
+	switch view {
+	case "table", "detail", "hex", "json", "yaml":
+		return view, nil
+	}
+	return "", usageError{msg: fmt.Sprintf("无效的 %s: %s", source, view)}
+}
+
 func runRead(cmd *cobra.Command, path string, opts readOptions, records *recordRange) error {
+	view, err := readView(cmd, opts.view)
+	if err != nil {
+		return err
+	}
+	opts.view = view
 	switch opts.format {
 	case "auto", "fixed", "delimited", "json":
 	default:
 		return usageError{msg: fmt.Sprintf("无效的 --format: %s", opts.format)}
-	}
-	switch opts.view {
-	case "table", "detail", "hex":
-	default:
-		return usageError{msg: fmt.Sprintf("无效的 --view: %s", opts.view)}
 	}
 
 	f, err := open.Open(path, open.Options{

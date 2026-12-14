@@ -13,7 +13,7 @@
 - **编码**：BOM / UTF-8 / GB18030 / GBK / Latin-1 / UTF-16 / UTF-32
 - **终端编码**：输出跟随 locale 的字符集（GBK、GB18030、ISO-8859 等），GBK 终端下表格、提示与报错不再乱码；参数与交互输入按同一字符集解码；TUI 一并适配；`SV_IOENCODING` 可强制
 - **行尾**：自动识别 DOS(CRLF) / Unix(LF) / Mac(CR) / 混用；UTF-16/32 的多字节行尾按编码切分，不计入字段字节
-- **视图**：`table` / `detail` / `hex`，圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段
+- **视图**：`table` / `detail` / `hex` / `json` / `yaml`，缺省 `detail`（`-t/--view` 或 `SV_VIEW` 可切），圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段；`json`/`yaml` 是给程序读的结构化输出
 - **字段别名**：spec 的 `fields` 支持 `alias`，表格/详情/`spec check` 显示 `英文名 · 中文译名`
 - **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui`、`SV_NO_TUI` 或管道输出保持静态
 - **改值（`sv edit`）**：jq 风格表达式 `'#3.交易金额=200.00'`；`#1-5` / `#1,3` / `#*` 批量，`#0` / `#-1` 改文件头/尾；先全量校验、全有或全无，再原子写回，只动目标字段的字节，编码/BOM/行尾不变；`--dry-run`、交互模式、`--json`
@@ -25,7 +25,7 @@
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.5.0_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.6.0_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
 sudo install -m 0755 sv-web /usr/local/bin/sv-web   # 可选：浏览器编辑器
 ```
@@ -85,8 +85,9 @@ UPX 会增加启动解压时间，也可能被安全软件误报，默认不使�
 ```bash
 sv read samples/data/T1.111.2020.csv
 sv read samples/data/T2.333.2026.csv
-sv read samples/data/prod.222.2026.txt -t detail
+sv read samples/data/prod.222.2026.txt -t table
 sv read samples/data/T1.111.2020.csv -r 2-3
+sv read samples/data/T2.333.2026.csv -t json | jq .records[0]   # 结构化输出（给程序读）
 sv edit samples/data/T2.333.2026.csv --dry-run '#2.交易金额 = 100.00'   # 只预览
 sv edit samples/data/T1.111.2020.csv '#*.状态 = "00"'                   # 批量写回
 sv spec check specs/t1-111.yaml
@@ -94,7 +95,7 @@ sv detect samples/data/unknown.dat
 cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 ```
 
-在终端直接运行 `table` / `detail` 时会进入交互视图（stdin/stdout 都是 TTY 时）：
+在终端直接运行（缺省 `detail` 视图）时会进入交互视图（stdin/stdout 都是 TTY 时）：
 
 | 按键 | table | detail |
 |---|---|---|
@@ -119,6 +120,7 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 | 变量 | 作用 |
 |---|---|
 | `SV_NO_TUI` | 非空时等同 `--no-tui`；`SV_NO_TUI= sv read …` 置空可临时恢复交互视图 |
+| `SV_VIEW` | `sv read` 的缺省视图（`table`/`detail`/`hex`/`json`/`yaml`）；缺省 `detail`，`-t/--view` 优先 |
 | `COLUMNS` | 正整数时作为表格布局宽度，优先于终端实际宽度 |
 | `NO_COLOR` / `FORCE_COLOR` | 非空时禁用 / 强制彩色输出 |
 | `SV_IOENCODING` | 强制终端字符集（`gbk`、`utf-8`、`gb18030`、`iso-8859-1`…），优先于 locale；locale 与终端实际编码不一致时用 |
@@ -136,6 +138,49 @@ sv 自己的文字——表头、字段值、提示、警告、报错、TUI 帧�
 - 不受影响：`--json` 摘要（机器可读，始终 UTF-8）；`sv edit --stdout` / `-o` 写出的内容与 `sv read -` 读入的内容（文件自身编码）；被解析的文件（编码由 spec / `-e` / 探测决定）
 - Windows：控制台由 Go 直接以 Unicode 写入，不做转码（重定向/管道才按 locale 生效）
 - 支持 UTF-8、GBK / GB2312 / cp936 / ugbk / euc-cn、GB18030、ISO-8859-1…16、Windows-1250…1258、KOI8-R/U；其它 codeset（Big5、Shift_JIS…）按 UTF-8 输出
+
+### 结构化输出（-t json / -t yaml）
+
+`-t json` / `-t yaml` 把解析结果整体输出为 JSON / YAML，适合交给别的程序（`jq`、脚本、入库）：始终 UTF-8（不受终端 locale 影响），没有表头、颜色和交互视图，备注与警告放在文档的 `notes` / `warnings` 里。
+
+```json
+{
+  "file": "T2.333.2026.csv",
+  "spec": "T2 清算文件",
+  "format": "delimited",
+  "encoding": "gbk",
+  "line_ending": "dos",
+  "delimiter": "|",
+  "header": {
+    "name": "清算头",
+    "fields": [
+      {"name": "文件标识", "alias": "FILE_ID", "type": "str", "raw": "H", "value": "H"}
+    ]
+  },
+  "records": [
+    {
+      "index": 1,
+      "line": 2,
+      "fields": [
+        {"name": "商户号", "alias": "MERCHANT_ID", "type": "str", "raw": "M00012345", "value": "M00012345"},
+        {"name": "交易金额", "alias": "TXN_AMT", "type": "dec", "raw": "10050", "value": "100.50", "scale": 2}
+      ]
+    }
+  ],
+  "trailer": {
+    "name": "清算尾",
+    "fields": [
+      {"name": "校验码", "alias": "CHECK_CODE", "type": "hex", "raw": "A1B2C3D4", "value": "A1B2C3D4"}
+    ]
+  },
+  "warnings": ["行尾混用 CRLF/LF/CR"],
+  "notes": ["spec 来源: spec match: specs/t2-333.yaml"]
+}
+```
+
+- 字段同时给 `raw`（文件里的原始文本，未 trim）与 `value`（展示值：`100.50`、枚举显示值等）；定长字段带 `offset` / `length`，`dec` 带 `scale`，`allow_short` 缺失的字段带 `missing: true`，解析错误带 `error`
+- `records` 始终是数组（没有记录时为 `[]`）；`-r` 过滤照常生效；`header` / `trailer` / `delimiter` / `line_ending` 等按情况省略
+- YAML 用 2 个空格缩进；`-t json` 与 `sv edit --json` 不是一回事——后者是修改摘要
 
 ## 修改记录值（`sv edit`）
 
@@ -447,14 +492,14 @@ gofmt -w .
 打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产（每个压缩包里是 `sv` 和 `sv-web` 两个二进制）：
 
 ```bash
-git tag -a v0.5.0 -m "v0.5.0"
-git push origin v0.5.0
+git tag -a v0.6.0 -m "v0.6.0"
+git push origin v0.6.0
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.5.0
+make cross VERSION=0.6.0
 ```
 
 ## License

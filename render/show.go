@@ -10,9 +10,13 @@ import (
 )
 
 // Show renders one parse result: header, notes, head/trailer sections, body
-// view, warnings.
+// view, warnings. The json and yaml views are a single document for another
+// program, so they carry the header, notes and warnings inside it instead.
 func Show(w io.Writer, res *model.ParseResult, opts Options) error {
 	p := NewPrinter(w, opts.NoColor)
+	if opts.View == "json" || opts.View == "yaml" {
+		return showStructured(p, res, opts)
+	}
 	if err := showHeader(p, opts.Filename, res); err != nil {
 		return err
 	}
@@ -32,7 +36,7 @@ func Show(w io.Writer, res *model.ParseResult, opts Options) error {
 		if err := showHexdump(p, opts.Data); err != nil {
 			return err
 		}
-	case opts.View == "detail":
+	case opts.View == "detail" || opts.View == "":
 		if canRunTUI(w, res, opts) {
 			if body, err := runTUI(p, res, opts); err == nil {
 				if body != "" {
@@ -76,7 +80,12 @@ func canRunTUI(w io.Writer, res *model.ParseResult, opts Options) bool {
 	if opts.NoTUI || len(res.Records) == 0 {
 		return false
 	}
-	if opts.View != "table" && opts.View != "detail" {
+	// The zero view is detail, the same as for sv read.
+	view := opts.View
+	if view == "" {
+		view = "detail"
+	}
+	if view != "table" && view != "detail" {
 		return false
 	}
 	if os.Getenv("TERM") == "dumb" {

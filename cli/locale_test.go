@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cangyunye/structview-go/termenc"
 )
@@ -16,6 +18,7 @@ import (
 func TestMain(m *testing.M) {
 	os.Setenv("LC_ALL", "C.UTF-8")
 	os.Unsetenv("SV_IOENCODING")
+	os.Unsetenv("SV_VIEW")
 	os.Exit(m.Run())
 }
 
@@ -29,16 +32,19 @@ func runMain(t *testing.T, args ...string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Read while sv runs: the detail view's output is larger than the pipe
+	// buffer, and reading only after Main returns would deadlock.
+	read := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		read <- string(data)
+	}()
 	os.Args = append([]string{"sv"}, args...)
 	os.Stdout = w
 	code := Main()
 	w.Close()
 	os.Stdout = oldOut
-	data, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, string(data)
+	return code, <-read
 }
 
 // gbkEnv puts the process in the locale of the terminals this is about.
@@ -147,5 +153,35 @@ func TestGBKLocaleHelp(t *testing.T) {
 	}
 	if text := termenc.GBK.Decode(out); !strings.Contains(text, "终端协议文件美化打印工具") {
 		t.Errorf("help does not read back:\n%s", text)
+	}
+}
+
+// TestGBKLocaleStructuredOutput pins that -t json and -t yaml are documents
+// for another program and stay UTF-8, whatever the terminal asks for.
+func TestGBKLocaleStructuredOutput(t *testing.T) {
+	gbkEnv(t)
+	specPath, dataPath := setupEditFixture(t)
+
+	code, out := runMain(t, "read", dataPath, "-p", specPath, "-t", "json")
+	if code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if !utf8.ValidString(out) {
+		t.Fatalf("the JSON is not UTF-8:\n%q", out)
+	}
+	var doc renderStructured
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if doc.Encoding != "utf-8" || len(doc.Records) == 0 || doc.Records[0].Fields[0].Name != "商户号" {
+		t.Fatalf("doc = %+v", doc)
+	}
+
+	code, out = runMain(t, "read", dataPath, "-p", specPath, "-t", "yaml")
+	if code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if !utf8.ValidString(out) || !strings.Contains(out, "encoding: utf-8") {
+		t.Fatalf("the YAML is not UTF-8:\n%q", out)
 	}
 }

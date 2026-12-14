@@ -109,6 +109,21 @@ func TestTUIModelResizeRecomputesPage(t *testing.T) {
 	}
 }
 
+// TestTUIModelViewDefault pins the mode the viewer opens in: detail, unless
+// the view is table.
+func TestTUIModelViewDefault(t *testing.T) {
+	p := &Printer{W: io.Discard, Color: false, Width: 80}
+	for _, c := range []struct {
+		view string
+		want string
+	}{{"", "detail"}, {"detail", "detail"}, {"table", "table"}} {
+		m := newTUIModel(p, tuiSampleRecords(3, 3), Options{View: c.view})
+		if m.mode != c.want {
+			t.Errorf("view %q starts in %q, want %q", c.view, m.mode, c.want)
+		}
+	}
+}
+
 func TestTUIModelStartsInDetailView(t *testing.T) {
 	p := &Printer{W: io.Discard, Color: false, Width: 100}
 	m := newTUIModel(p, tuiSampleRecords(3, 3), Options{View: "detail"})
