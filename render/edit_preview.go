@@ -335,7 +335,7 @@ func (v *EditView) Fail(text string) error {
 
 // Prompt writes a prompt without a newline.
 func (v *EditView) Prompt(text string) error {
-	_, err := fmt.Fprint(v.p.W, v.p.Styled(lipgloss.NewStyle().Bold(true), text))
+	_, err := fmt.Fprint(v.p.W, v.p.Charset.Convert(v.p.Styled(lipgloss.NewStyle().Bold(true), text)))
 	return err
 }
 

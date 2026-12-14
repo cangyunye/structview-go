@@ -11,20 +11,21 @@
 - **配置驱动**：`.structview/config.yaml` + `specs/*.yaml`，改配置即生效
 - **头/体/尾**：同名 `.head.yaml` / `.tail.yaml` sidecar
 - **编码**：BOM / UTF-8 / GB18030 / GBK / Latin-1 / UTF-16 / UTF-32
+- **终端编码**：输出跟随 locale 的字符集（GBK、GB18030、ISO-8859 等），GBK 终端下表格、提示与报错不再乱码；参数与交互输入按同一字符集解码；TUI 一并适配；`SV_IOENCODING` 可强制
 - **行尾**：自动识别 DOS(CRLF) / Unix(LF) / Mac(CR) / 混用；UTF-16/32 的多字节行尾按编码切分，不计入字段字节
 - **视图**：`table` / `detail` / `hex`，圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段
 - **字段别名**：spec 的 `fields` 支持 `alias`，表格/详情/`spec check` 显示 `英文名 · 中文译名`
 - **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui`、`SV_NO_TUI` 或管道输出保持静态
 - **改值（`sv edit`）**：jq 风格表达式 `'#3.交易金额=200.00'`；`#1-5` / `#1,3` / `#*` 批量，`#0` / `#-1` 改文件头/尾；先全量校验、全有或全无，再原子写回，只动目标字段的字节，编码/BOM/行尾不变；`--dry-run`、交互模式、`--json`
 - **`sv-web`**：独立二进制，在本机浏览器里按表单改值，逐字段校验、预览后写回
-- **单静态二进制**：Linux amd64 约 8.3 MB（UPX 后约 2.3 MB）
+- **单静态二进制**：Linux amd64 约 8.4 MB（UPX 后约 2.3 MB）
 
 ## 安装
 
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.4.0_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.5.0_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
 sudo install -m 0755 sv-web /usr/local/bin/sv-web   # 可选：浏览器编辑器
 ```
@@ -109,6 +110,8 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 
 本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`；spec/配置从任意目录都能命中，示例中的数据文件路径按实际位置调整（或使用绝对路径）。
 
+完整的 spec 规范、硬规则与工作流见 [skills/sv/SKILL.md](skills/sv/SKILL.md)（该文件同时是给 AI agent 用的 skill，可直接放入 `~/.agents/skills/` 或项目 `.zcode/skills/`）。
+
 配置/路径解析：`specs_dir`、`overrides[].spec` 相对**项目根**（可执行文件向上找到的目录）解析；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。CLI 显式参数（`-p/--proto`、输入文件路径）仍相对**当前工作目录**。
 
 ### 环境变量
@@ -118,9 +121,21 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 | `SV_NO_TUI` | 非空时等同 `--no-tui`；`SV_NO_TUI= sv read …` 置空可临时恢复交互视图 |
 | `COLUMNS` | 正整数时作为表格布局宽度，优先于终端实际宽度 |
 | `NO_COLOR` / `FORCE_COLOR` | 非空时禁用 / 强制彩色输出 |
+| `SV_IOENCODING` | 强制终端字符集（`gbk`、`utf-8`、`gb18030`、`iso-8859-1`…），优先于 locale；locale 与终端实际编码不一致时用 |
 | `TERM=dumb` | 禁用彩色与交互视图 |
 
 表格布局宽度依次取 `COLUMNS` → stdout 所在终端 → stderr → stdin → 80，所以 `sv read f > out` 重定向时仍按当前终端宽度分段。需要固定宽度用 `COLUMNS`，或用 `--per-line N` 直接指定每行字段数（`0` = 不分段）。
+
+### 终端编码（locale）
+
+sv 自己的文字——表头、字段值、提示、警告、报错、TUI 帧、`sv edit` 交互界面、`sv-web` 控制台——按 **locale 的字符集**写：取 `SV_IOENCODING`，没有则取 `LC_ALL` → `LC_CTYPE` → `LANG` 的 codeset（`zh_CN.GBK` 的 `GBK`、`zh_CN.GB18030`、`en_US.ISO-8859-1`…）。locale 是 UTF-8、`C`/`POSIX`，或没写 codeset 时按 UTF-8 输出，与以前一致；Python 版靠 `sys.stdout.encoding` 自动得到的就是这个行为。
+
+- GBK 终端：`✓` / `✗` / `⚠` 换成 GBK 里有的同宽度 `√` / `×` / `▲`；其余编不了的字符（emoji、生僻字）换成 `?`，两格宽的换 `〓` 以保持表格列对齐；圆角框线 `╭╮╰╯`、`·`、`→`、`…` 等 GBK 本身就有，保持原样
+- 命令行参数按同一字符集解码：GBK 终端里 `sv read 对账.csv`、`sv edit f '#3.备注 = 人工核对'`、`-d '｜'` 都可用；文件仍以你敲的原始字节打开，显示用解码后的文字。UTF-8 写的脚本参数照常可用（合法 UTF-8 不转码）
+- `sv edit` 交互模式里输入的行按 locale 解码；`sv-web` 页面里手输的路径同理，它和浏览器之间的 JSON 始终 UTF-8
+- 不受影响：`--json` 摘要（机器可读，始终 UTF-8）；`sv edit --stdout` / `-o` 写出的内容与 `sv read -` 读入的内容（文件自身编码）；被解析的文件（编码由 spec / `-e` / 探测决定）
+- Windows：控制台由 Go 直接以 Unicode 写入，不做转码（重定向/管道才按 locale 生效）
+- 支持 UTF-8、GBK / GB2312 / cp936 / ugbk / euc-cn、GB18030、ISO-8859-1…16、Windows-1250…1258、KOI8-R/U；其它 codeset（Big5、Shift_JIS…）按 UTF-8 输出
 
 ## 修改记录值（`sv edit`）
 
@@ -404,9 +419,10 @@ Linux amd64，`-s -w -trimpath -buildvcs=false`：
 | 再去掉 Carbon + Big5 | 6.0 MB | 2.4 MB |
 | 加入 bubbletea/bubbles（交互 TUI） | **7.6 MB** | **2.9 MB** |
 | 加入 `sv edit` 与交互模式 | **8.3 MB** | **3.2 MB** |
+| 加入 locale 编码适配（GBK/GB18030 等） | **8.4 MB** | — |
 | 可选 UPX | 2.3 MB | 2.3 MB |
 
-`sv-web` 是另一个二进制，Linux amd64 约 7.6 MB（UPX 后约 2.4 MB），不计入上表。
+`sv-web` 是另一个二进制，Linux amd64 约 7.8 MB（UPX 后约 2.4 MB），不计入上表。
 
 关键发现：Viper 的 `afero` 依赖会把 `net/http`、`crypto/tls`、`crypto/x509` 拉进二进制约 2.8 MB；项目配置只有两个键，直接用 `yaml.v3` 更合适。
 
@@ -431,14 +447,14 @@ gofmt -w .
 打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产（每个压缩包里是 `sv` 和 `sv-web` 两个二进制）：
 
 ```bash
-git tag -a v0.4.0 -m "v0.4.0"
-git push origin v0.4.0
+git tag -a v0.5.0 -m "v0.5.0"
+git push origin v0.5.0
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.4.0
+make cross VERSION=0.5.0
 ```
 
 ## License

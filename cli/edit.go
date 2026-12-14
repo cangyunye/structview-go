@@ -17,6 +17,7 @@ import (
 	"github.com/cangyunye/structview-go/field"
 	"github.com/cangyunye/structview-go/open"
 	"github.com/cangyunye/structview-go/render"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 // errFileChanged is returned when another program modified the file between
@@ -195,13 +196,13 @@ func store(f *open.File, res *edit.Result, opts editOptions) error {
 		_, err := os.Stdout.Write(res.Data)
 		return err
 	case modeCopy:
-		return edit.WriteFileAtomic(opts.out, res.Data)
+		return edit.WriteFileAtomic(termenc.Path(opts.out), res.Data)
 	}
 	// In place: never overwrite changes another program made meanwhile.
-	if current, err := os.ReadFile(f.Path); err == nil && !bytes.Equal(current, f.Data) {
+	if current, err := os.ReadFile(termenc.Path(f.Path)); err == nil && !bytes.Equal(current, f.Data) {
 		return errFileChanged
 	}
-	return edit.WriteFileAtomic(f.Path, res.Data)
+	return edit.WriteFileAtomic(termenc.Path(f.Path), res.Data)
 }
 
 // maxValues is how many distinct old values a batch summary lists.

@@ -36,6 +36,7 @@ import (
 	"github.com/cangyunye/structview-go/open"
 	"github.com/cangyunye/structview-go/render"
 	"github.com/cangyunye/structview-go/spec"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 //go:embed static/index.html
@@ -128,7 +129,7 @@ func prepare(args []string, stderr io.Writer) (launch, int) {
 		fmt.Fprintln(stderr, "✗ sv-web 一次只打开一个文件")
 		return l, 2
 	}
-	rootDir, err := filepath.Abs(*root)
+	rootDir, err := filepath.Abs(termenc.Path(*root))
 	if err != nil {
 		fmt.Fprintln(stderr, "✗", err)
 		return l, 1
@@ -146,7 +147,7 @@ func prepare(args []string, stderr io.Writer) (launch, int) {
 	l.addr, l.openPage = *addr, *openPage
 	l.server = New(rootDir)
 	if fs.NArg() == 1 {
-		l.server.startPath = l.server.resolvePath(fs.Arg(0))
+		l.server.startPath = termenc.Show(l.server.resolvePath(fs.Arg(0)))
 
 		// Refuse to start when the file cannot be opened at all.
 		f, openErr := open.Open(l.server.startPath, open.Options{})
@@ -223,10 +224,14 @@ func New(root string) *Server {
 	return &Server{root: root}
 }
 
+// resolvePath is the path the OS knows a file by for the path p names: it
+// makes p absolute against the root and writes it in the bytes p was typed or
+// reported as — under a locale that is not UTF-8 a name is not UTF-8 on disk.
 func (s *Server) resolvePath(p string) string {
 	if p == "" {
 		return ""
 	}
+	p = termenc.Path(p)
 	if !filepath.IsAbs(p) && s.root != "" {
 		p = filepath.Join(s.root, p)
 	}
@@ -287,7 +292,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startup(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, startupOut{Path: s.startPath, Root: s.root})
+	writeJSON(w, http.StatusOK, startupOut{Path: s.startPath, Root: termenc.Show(s.root)})
 }
 
 // list returns the entries of a directory on the machine sv-web runs on. The
@@ -307,7 +312,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
-			s.fail(w, &requestError{http.StatusBadRequest, "不是目录: " + dir})
+			s.fail(w, &requestError{http.StatusBadRequest, "不是目录: " + termenc.Show(dir)})
 			return
 		}
 		status := http.StatusInternalServerError
@@ -320,10 +325,13 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, &requestError{status, err.Error()})
 		return
 	}
-	out := listingOut{Path: dir, Root: s.root, Entries: []entryOut{}}
+	out := listingOut{Path: termenc.Show(dir), Root: termenc.Show(s.root), Entries: []entryOut{}}
 	out.Rel, out.InRoot = s.relativeToRoot(dir)
+	if out.Rel != "" {
+		out.Rel = termenc.Show(out.Rel)
+	}
 	if parent := filepath.Dir(dir); parent != dir {
-		out.Parent = s.listingPath(parent)
+		out.Parent = termenc.Show(s.listingPath(parent))
 	}
 	type row struct {
 		entry fs.DirEntry
@@ -361,7 +369,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 // entry is, a link included; the size and time come from a stat of the entry.
 func (s *Server) entryOf(dir string, e fs.DirEntry, isDir bool) entryOut {
 	path := filepath.Join(dir, e.Name())
-	out := entryOut{Name: e.Name(), Path: s.listingPath(path), Dir: isDir}
+	// The page shows a name as text and sends the path back as text, so both
+	// are UTF-8 here whatever the bytes on disk.
+	out := entryOut{Name: termenc.Locale().Decode(e.Name()), Path: termenc.Show(s.listingPath(path)), Dir: isDir}
 	info, err := e.Info()
 	if e.Type()&fs.ModeSymlink != 0 {
 		info, err = os.Stat(path)
@@ -441,8 +451,8 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := fileOut{
-		Path: f.Path, Filename: f.Filename, Version: version(f.Data),
-		Spec: specName(f.Spec), SpecSource: f.SpecSource,
+		Path: termenc.Show(f.Path), Filename: termenc.Locale().Decode(f.Filename), Version: version(f.Data),
+		Spec: specName(f.Spec), SpecSource: termenc.Locale().Decode(f.SpecSource),
 		Format: f.Format, FormatDesc: formatDesc(f), Delimiter: f.Delimiter,
 		Encoding: f.Encoding, LineEnding: f.Res.LineEnding, LineEndingLabel: render.LineEndingLabel(f.Res.LineEnding),
 		RecordCount: len(f.Res.Records), TotalLines: doc.TotalLines,
@@ -684,7 +694,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	if errors.As(err, &re) {
 		status, msg = re.status, re.msg
 	}
-	writeJSON(w, status, errorOut{Error: msg})
+	// A message that quotes a file name carries it as the OS reported it.
+	writeJSON(w, status, errorOut{Error: termenc.Locale().Decode(msg)})
 }
 
 // version identifies the content of a file: it changes whenever a byte does.

@@ -17,6 +17,7 @@ import (
 	"github.com/cangyunye/structview-go/open"
 	"github.com/cangyunye/structview-go/render"
 	"github.com/cangyunye/structview-go/spec"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 var errFlag = errors.New("flag error")
@@ -26,24 +27,28 @@ type usageError struct{ msg string }
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.4.0"
+var version = "0.5.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {
 	signal.Ignore(syscall.SIGPIPE)
+	// The arguments arrive in the locale's character set. From here on they
+	// are UTF-8; termenc.Path gives the OS back the bytes a path was typed as.
+	os.Args = termenc.Args(os.Args)
 	root := newRoot()
 	err := root.Execute()
 	if err == nil {
 		return 0
 	}
+	stderr := termenc.Output(os.Stderr)
 	if errors.Is(err, errFlag) {
-		fmt.Fprintf(os.Stderr, "✗ %v\n", err)
+		fmt.Fprintf(stderr, "✗ %v\n", err)
 		return 2
 	}
 	if errors.Is(err, syscall.EPIPE) {
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "✗ %v\n", err)
+	fmt.Fprintf(stderr, "✗ %v\n", err)
 	return 1
 }
 
@@ -56,6 +61,10 @@ func newRoot() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("sv {{.Version}}\n")
+	// Help and usage are text as well: under a locale that is not UTF-8 they
+	// have to go out in its character set too.
+	root.SetOut(termenc.Output(os.Stdout))
+	root.SetErr(termenc.Output(os.Stderr))
 	root.Flags().BoolP("version", "V", false, "version for sv")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usageError{msg: err.Error()}
@@ -308,7 +317,7 @@ func newSpecCmd() *cobra.Command {
 }
 
 func runSpecCheck(path string, noColor bool) error {
-	s, err := spec.LoadSpec(path)
+	s, err := spec.LoadSpec(termenc.Path(path))
 	if err != nil {
 		return err
 	}

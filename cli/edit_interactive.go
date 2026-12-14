@@ -18,6 +18,7 @@ import (
 	"github.com/cangyunye/structview-go/model"
 	"github.com/cangyunye/structview-go/open"
 	"github.com/cangyunye/structview-go/render"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 // stdinIsTerminal reports whether stdin is an interactive terminal, and
@@ -1343,9 +1344,17 @@ func (s *editSession) readLine(prompt string) (string, bool) {
 	return line, true
 }
 
-// readTypedLine returns one line typed in the canonical mode of a terminal or
-// read from a pipe. With the key pump running the line arrives through it.
+// readTypedLine returns one line as the user typed it, in UTF-8: a terminal
+// under a locale that is not UTF-8 sends its own character set.
 func (s *editSession) readTypedLine() (string, bool) {
+	line, ok := s.rawTypedLine()
+	return termenc.Locale().Decode(line), ok
+}
+
+// rawTypedLine returns one line typed in the canonical mode of a terminal or
+// read from a pipe, byte for byte. With the key pump running the line arrives
+// through it.
+func (s *editSession) rawTypedLine() (string, bool) {
 	if s.bytes == nil {
 		line, err := s.in.ReadString('\n')
 		if err != nil && line == "" {

@@ -16,6 +16,7 @@ import (
 	"github.com/cangyunye/structview-go/detect"
 	"github.com/cangyunye/structview-go/model"
 	"github.com/cangyunye/structview-go/spec"
+	"github.com/cangyunye/structview-go/termenc"
 	"github.com/cangyunye/structview-go/textenc"
 )
 
@@ -126,7 +127,7 @@ func ReadInput(path string) ([]byte, string, string, error) {
 		data, err := io.ReadAll(os.Stdin)
 		return data, "stdin", "-", err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(termenc.Path(path))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, "", "", &NotFoundError{Path: path}
@@ -156,7 +157,7 @@ func ResolveSpec(matchName, proto string) (*spec.Spec, string, error) {
 	}
 	if proto != "" {
 		// Explicit --proto paths stay relative to the caller's cwd.
-		s, err := spec.LoadSpec(resolvePath(cwd, proto))
+		s, err := spec.LoadSpec(resolvePath(cwd, termenc.Path(proto)))
 		if err != nil {
 			return nil, "", err
 		}

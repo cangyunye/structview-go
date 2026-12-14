@@ -10,6 +10,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
+
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 // Options controls one render pass.
@@ -24,11 +26,16 @@ type Options struct {
 	ExtraLines []string
 }
 
-// Printer knows the output width and whether ANSI styling is allowed.
+// Printer knows the output width, whether ANSI styling is allowed, and the
+// character set the text it writes has to be in.
 type Printer struct {
 	W     io.Writer
 	Color bool
 	Width int
+
+	// Charset is what W takes beyond the ASCII every charset shares. The
+	// zero value, UTF-8, leaves the text as it is.
+	Charset termenc.Charset
 }
 
 // NewPrinter applies the same colour priority as the Python version:
@@ -48,7 +55,7 @@ func NewPrinter(w io.Writer, noColor bool) *Printer {
 	default:
 		color = isTerminal(w)
 	}
-	return &Printer{W: w, Color: color, Width: terminalWidth(w)}
+	return &Printer{W: w, Color: color, Width: terminalWidth(w), Charset: termenc.For(w)}
 }
 
 func isTerminal(w io.Writer) bool {
@@ -105,10 +112,27 @@ func (p *Printer) Render(s string) string {
 	return ansi.Strip(s)
 }
 
+// Print writes text as it is, in the charset of W.
+func (p *Printer) Print(s string) error {
+	_, err := fmt.Fprint(p.W, p.Charset.Convert(s))
+	return err
+}
+
 // Println writes one line.
 func (p *Printer) Println(s string) error {
-	_, err := fmt.Fprintln(p.W, p.Render(s))
+	_, err := fmt.Fprintln(p.W, p.Charset.Convert(p.Render(s)))
 	return err
+}
+
+// terminal is W for a program that draws the screen itself: the file, or,
+// under a locale that is not UTF-8, a stand-in that still answers as the
+// terminal while writing the converted text.
+func (p *Printer) terminal() io.Writer {
+	f, ok := p.W.(*os.File)
+	if !ok || p.Charset.IsUTF8() {
+		return p.W
+	}
+	return p.Charset.Terminal(f)
 }
 
 // PrintBlock writes a multi-line block, trimming trailing spaces and outer
@@ -124,6 +148,6 @@ func (p *Printer) PrintBlock(s string) error {
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	_, err := fmt.Fprintln(p.W, p.Render(strings.Join(lines, "\n")))
+	_, err := fmt.Fprintln(p.W, p.Charset.Convert(p.Render(strings.Join(lines, "\n"))))
 	return err
 }

@@ -429,7 +429,7 @@ func typeLegend(p *Printer) string {
 // Show can echo it back into normal scrollback after the TUI exits.
 func runTUI(p *Printer, res *model.ParseResult, opts Options) (string, error) {
 	m := newTUIModel(p, res, opts)
-	prog := tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(p.W))
+	prog := tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(p.terminal()))
 	final, err := prog.Run()
 	if err != nil {
 		return "", err
