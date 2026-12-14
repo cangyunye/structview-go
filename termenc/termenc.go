@@ -398,9 +398,15 @@ const maxPiece = 32 << 10
 // it. Bytes that are not UTF-8 did not come out of sv — they are a file name
 // as the OS reported it — and go out as they came in.
 func (c Charset) convert(dst, src []byte) (out, rest []byte) {
+	return c.convertWith(dst, src, c.standIn)
+}
+
+// convertWith is convert with the bytes to use for a rune the charset cannot
+// hold: a stand-in, or an escape where the syntax has them.
+func (c Charset) convertWith(dst, src []byte, standIn func([]byte, rune) []byte) (out, rest []byte) {
 	for len(src) > 0 {
 		if n := utf8Run(src); n > 0 {
-			dst = c.encode(dst, src[:n])
+			dst = c.encodeWith(dst, src[:n], standIn)
 			src = src[n:]
 		}
 		if len(src) == 0 {
@@ -431,9 +437,13 @@ func utf8Run(src []byte) int {
 	return len(src)
 }
 
-// encode appends src, which is valid UTF-8, in the charset. What the charset
-// cannot hold gets a stand-in: a look-alike symbol, a two-cell mark, or "?".
 func (c Charset) encode(dst, src []byte) []byte {
+	return c.encodeWith(dst, src, c.standIn)
+}
+
+// encodeWith is encode with the bytes to use for a rune the charset cannot
+// hold.
+func (c Charset) encodeWith(dst, src []byte, standIn func([]byte, rune) []byte) []byte {
 	enc := c.enc.NewEncoder()
 	for len(src) > 0 {
 		piece := src[:min(len(src), maxPiece)]
@@ -456,7 +466,7 @@ func (c Charset) encode(dst, src []byte) []byte {
 		// Anything else is the encoder stopping at a rune it has no bytes for.
 		enc = c.enc.NewEncoder()
 		r, size := utf8.DecodeRune(src[nSrc:])
-		dst = c.standIn(dst, r)
+		dst = standIn(dst, r)
 		src = src[nSrc+size:]
 	}
 	return dst
@@ -470,6 +480,53 @@ func (c Charset) standIn(dst []byte, r rune) []byte {
 		return append(dst, c.wide...)
 	}
 	return append(dst, '?')
+}
+
+// CanEncode reports whether the charset has bytes for r. UTF-8 has them for
+// every rune.
+func (c Charset) CanEncode(r rune) bool {
+	if c.enc == nil {
+		return true
+	}
+	_, ok := encoded(c.enc, string(r))
+	return ok
+}
+
+// ConvertJSON is Convert for a JSON document: a rune the charset cannot hold
+// becomes a JSON \u escape instead of a stand-in, so nothing in the document
+// is lost. That escape is only valid inside a JSON string, and a string is the
+// only place a non-ASCII rune occurs in one.
+func (c Charset) ConvertJSON(s string) string { return c.convertEscaped(s, jsonEscape) }
+
+// ConvertYAML is ConvertJSON for YAML, whose escapes are \uXXXX and, above
+// U+FFFF, \UXXXXXXXX — valid inside double-quoted scalars.
+func (c Charset) ConvertYAML(s string) string { return c.convertEscaped(s, yamlEscape) }
+
+func (c Charset) convertEscaped(s string, escape func(rune) string) string {
+	if c.enc == nil || !hasHigh(s) {
+		return s
+	}
+	out, rest := c.convertWith(nil, []byte(s), func(dst []byte, r rune) []byte {
+		return append(dst, escape(r)...)
+	})
+	return string(append(out, rest...))
+}
+
+// jsonEscape is r as a JSON string escape, a surrogate pair above U+FFFF.
+func jsonEscape(r rune) string {
+	if r > 0xFFFF {
+		r -= 0x10000
+		return fmt.Sprintf(`\u%04x\u%04x`, 0xD800+(r>>10), 0xDC00+(r&0x3FF))
+	}
+	return fmt.Sprintf(`\u%04x`, r)
+}
+
+// yamlEscape is r as an escape for a YAML double-quoted scalar.
+func yamlEscape(r rune) string {
+	if r > 0xFFFF {
+		return fmt.Sprintf(`\U%08x`, r)
+	}
+	return fmt.Sprintf(`\u%04x`, r)
 }
 
 type convWriter struct {

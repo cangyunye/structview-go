@@ -25,7 +25,7 @@
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.6.0_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.6.1_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
 sudo install -m 0755 sv-web /usr/local/bin/sv-web   # 可选：浏览器编辑器
 ```
@@ -135,13 +135,14 @@ sv 自己的文字——表头、字段值、提示、警告、报错、TUI 帧�
 - GBK 终端：`✓` / `✗` / `⚠` 换成 GBK 里有的同宽度 `√` / `×` / `▲`；其余编不了的字符（emoji、生僻字）换成 `?`，两格宽的换 `〓` 以保持表格列对齐；圆角框线 `╭╮╰╯`、`·`、`→`、`…` 等 GBK 本身就有，保持原样
 - 命令行参数按同一字符集解码：GBK 终端里 `sv read 对账.csv`、`sv edit f '#3.备注 = 人工核对'`、`-d '｜'` 都可用；文件仍以你敲的原始字节打开，显示用解码后的文字。UTF-8 写的脚本参数照常可用（合法 UTF-8 不转码）
 - `sv edit` 交互模式里输入的行按 locale 解码；`sv-web` 页面里手输的路径同理，它和浏览器之间的 JSON 始终 UTF-8
+- `-t json` / `-t yaml` 同样按 locale 的字符集输出（GBK 终端直接可读）；编不了的字符写成 `\uXXXX` 转义（JSON；emoji 用代理对）或 `\UXXXXXXXX`（YAML 双引号标量），数据不丢；`SV_IOENCODING=utf-8` 可强制 UTF-8
 - 不受影响：`--json` 摘要（机器可读，始终 UTF-8）；`sv edit --stdout` / `-o` 写出的内容与 `sv read -` 读入的内容（文件自身编码）；被解析的文件（编码由 spec / `-e` / 探测决定）
 - Windows：控制台由 Go 直接以 Unicode 写入，不做转码（重定向/管道才按 locale 生效）
 - 支持 UTF-8、GBK / GB2312 / cp936 / ugbk / euc-cn、GB18030、ISO-8859-1…16、Windows-1250…1258、KOI8-R/U；其它 codeset（Big5、Shift_JIS…）按 UTF-8 输出
 
 ### 结构化输出（-t json / -t yaml）
 
-`-t json` / `-t yaml` 把解析结果整体输出为 JSON / YAML，适合交给别的程序（`jq`、脚本、入库）：始终 UTF-8（不受终端 locale 影响），没有表头、颜色和交互视图，备注与警告放在文档的 `notes` / `warnings` 里。
+`-t json` / `-t yaml` 把解析结果整体输出为 JSON / YAML，适合交给别的程序（`jq`、脚本、入库）：按终端 locale 的字符集输出（与其它视图一致，GBK 终端直接可读），locale 编不了的字符写成 `\uXXXX` 转义（JSON，emoji 用代理对）或 `\UXXXXXXXX`（YAML 双引号标量），数据不丢；没有表头、颜色和交互视图，备注与警告放在文档的 `notes` / `warnings` 里。`SV_IOENCODING=utf-8` 可强制 UTF-8（例如要用 `jq` 处理中文）。
 
 ```json
 {
@@ -492,14 +493,14 @@ gofmt -w .
 打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产（每个压缩包里是 `sv` 和 `sv-web` 两个二进制）：
 
 ```bash
-git tag -a v0.6.0 -m "v0.6.0"
-git push origin v0.6.0
+git tag -a v0.6.1 -m "v0.6.1"
+git push origin v0.6.1
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.6.0
+make cross VERSION=0.6.1
 ```
 
 ## License

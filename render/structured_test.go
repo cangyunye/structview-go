@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/cangyunye/structview-go/model"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 func structuredSample() *model.ParseResult {
@@ -116,5 +118,53 @@ func TestStructuredViewsKeepEmptyRecordsAnArray(t *testing.T) {
 		if !strings.Contains(buf.String(), "records: []") && !strings.Contains(buf.String(), `"records": []`) {
 			t.Errorf("%s view: %s", view, buf.String())
 		}
+	}
+}
+
+// TestStructuredViewsFollowTheCharset pins that json and yaml go out in the
+// terminal's charset, with escapes for what that charset cannot hold: the
+// document stays whole and comes back as the same values.
+func TestStructuredViewsFollowTheCharset(t *testing.T) {
+	res := structuredSample()
+	res.Records[0].Fields[0].Value = "P1😀" // GBK has no bytes for the emoji
+
+	for _, view := range []string{"json", "yaml"} {
+		var buf bytes.Buffer
+		p := &Printer{W: &buf, Charset: termenc.GBK}
+		if err := showStructured(p, res, Options{Filename: "p.txt", View: view}); err != nil {
+			t.Fatal(err)
+		}
+		if utf8.ValidString(buf.String()) {
+			t.Errorf("%s: the output is UTF-8, want the charset:\n%s", view, buf.String())
+		}
+		text := termenc.GBK.Decode(buf.String())
+		if !strings.Contains(text, "产品表") {
+			t.Errorf("%s: the Chinese does not read back as GBK:\n%s", view, text)
+		}
+		if !strings.Contains(text, `\u`) && !strings.Contains(text, `\U`) {
+			t.Errorf("%s: the emoji is not an escape:\n%s", view, text)
+		}
+		var doc structuredDoc
+		var err error
+		if view == "json" {
+			err = json.Unmarshal([]byte(text), &doc)
+		} else {
+			err = yaml.Unmarshal([]byte(text), &doc)
+		}
+		if err != nil {
+			t.Fatalf("%s after GBK decode: %v\n%s", view, err, text)
+		}
+		if got := doc.Records[0].Fields[0].Value; got != "P1😀" {
+			t.Errorf("%s: value = %q, want the emoji kept as an escape", view, got)
+		}
+	}
+
+	// A UTF-8 terminal gets the text as it is.
+	var buf bytes.Buffer
+	if err := Show(&buf, res, Options{Filename: "p.txt", View: "json"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "P1😀") {
+		t.Errorf("the UTF-8 view escaped the emoji:\n%s", buf.String())
 	}
 }

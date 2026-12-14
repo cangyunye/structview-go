@@ -54,7 +54,7 @@ cat resp.txt | sv read -      # stdin
 
 ## 结构化输出（-t json / -t yaml）
 
-`-t json` / `-t yaml` 把整次解析输出为一个 JSON / YAML 文档，供 `jq`、脚本或入库使用。始终 UTF-8（终端 locale 是 GBK 也一样），没有表头/颜色/TUI；备注与警告在文档里。
+`-t json` / `-t yaml` 把整次解析输出为一个 JSON / YAML 文档，供 `jq`、脚本或入库使用。按终端 locale 的字符集输出（与其它视图一致，GBK 终端直接可读）；locale 编不了的字符用 `\u`/`\U` 转义，数据不丢，`SV_IOENCODING=utf-8` 可强制 UTF-8。没有表头/颜色/TUI，备注与警告在文档里。
 
 ```json
 {
@@ -355,7 +355,7 @@ sv-web --root /data                                 # 不带文件：在页面�
 | 场景 | 用法 |
 |---|---|
 | 想看紧凑表格 / 想核对原始字节 | `-t table` / `-t hex`（缺省是 detail） |
-| 想把解析结果交给别的程序 | `-t json`（配 `jq`）或 `-t yaml`；始终 UTF-8，`records[].fields[]` 带 raw 与展示值 |
+| 想把解析结果交给别的程序 | `-t json`（配 `jq`）或 `-t yaml`；按 locale 输出（编不了的字符转义，`SV_IOENCODING=utf-8` 可强制 UTF-8），`records[].fields[]` 带 raw 与展示值 |
 | 想长期换缺省视图 | `SV_VIEW=table`（或 `detail`/`hex`/`json`/`yaml`），`-t` 仍然优先 |
 | 文件名与 spec 的 match 冲突 | `sv read f -p 正确的spec.yaml` |
 | 字段太多表格被挤压看不清 | 缺省按终端宽度自动估算每行字段数并分段；`--per-line N` 固定，`--per-line 0` 恢复单表 |

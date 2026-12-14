@@ -178,6 +178,27 @@ func TestConvertLatin1(t *testing.T) {
 	})
 }
 
+// TestEscapedConversion pins the form json and yaml use: a rune the charset
+// cannot hold becomes an escape inside a quoted string, not a stand-in.
+func TestEscapedConversion(t *testing.T) {
+	for _, tc := range []struct {
+		got, want string
+	}{
+		{GBK.ConvertJSON("中😀"), "\xd6\xd0" + `\ud83d\ude00`},
+		{GBK.ConvertYAML("中😀"), "\xd6\xd0" + `\U0001f600`},
+		{GBK.ConvertJSON("✓"), `\u2713`}, // data keeps its value, no stand-in
+		{UTF8.ConvertJSON("中😀"), "中😀"},
+		{UTF8.ConvertYAML("中😀"), "中😀"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
+	}
+	if !GBK.CanEncode('中') || GBK.CanEncode('😀') || !UTF8.CanEncode('😀') {
+		t.Error("CanEncode does not follow the charset")
+	}
+}
+
 func TestStandInsKeepTheWidth(t *testing.T) {
 	latin, _ := Lookup("iso-8859-1")
 	// GBK lacks the three status marks and nothing else sv is drawn with.

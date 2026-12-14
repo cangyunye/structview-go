@@ -217,7 +217,7 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(out) != "sv 0.6.0" {
+	if strings.TrimSpace(out) != "sv 0.6.1" {
 		t.Fatalf("version output = %q", out)
 	}
 }

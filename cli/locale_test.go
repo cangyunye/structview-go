@@ -156,8 +156,8 @@ func TestGBKLocaleHelp(t *testing.T) {
 	}
 }
 
-// TestGBKLocaleStructuredOutput pins that -t json and -t yaml are documents
-// for another program and stay UTF-8, whatever the terminal asks for.
+// TestGBKLocaleStructuredOutput pins that -t json and -t yaml go out in the
+// locale's charset, like every other view, and stay UTF-8 when the locale is.
 func TestGBKLocaleStructuredOutput(t *testing.T) {
 	gbkEnv(t)
 	specPath, dataPath := setupEditFixture(t)
@@ -166,12 +166,13 @@ func TestGBKLocaleStructuredOutput(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
-	if !utf8.ValidString(out) {
-		t.Fatalf("the JSON is not UTF-8:\n%q", out)
+	if utf8.ValidString(out) {
+		t.Fatalf("the JSON is UTF-8, want the locale's GBK:\n%q", out)
 	}
+	text := termenc.GBK.Decode(out)
 	var doc renderStructured
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("not JSON: %v\n%s", err, out)
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("not JSON once decoded as GBK: %v\n%s", err, text)
 	}
 	if doc.Encoding != "utf-8" || len(doc.Records) == 0 || doc.Records[0].Fields[0].Name != "商户号" {
 		t.Fatalf("doc = %+v", doc)
@@ -181,7 +182,20 @@ func TestGBKLocaleStructuredOutput(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
-	if !utf8.ValidString(out) || !strings.Contains(out, "encoding: utf-8") {
-		t.Fatalf("the YAML is not UTF-8:\n%q", out)
+	if utf8.ValidString(out) || !strings.Contains(termenc.GBK.Decode(out), "encoding: utf-8") {
+		t.Fatalf("the YAML is not GBK:\n%q", out)
+	}
+
+	// SV_IOENCODING is the way back to UTF-8 in such a locale.
+	t.Setenv("SV_IOENCODING", "utf-8")
+	code, out = runMain(t, "read", dataPath, "-p", specPath, "-t", "json")
+	if code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if !utf8.ValidString(out) {
+		t.Fatalf("SV_IOENCODING=utf-8 did not give UTF-8:\n%q", out)
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
 	}
 }

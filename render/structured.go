@@ -1,12 +1,15 @@
 package render
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/cangyunye/structview-go/model"
+	"github.com/cangyunye/structview-go/termenc"
 )
 
 // structuredDoc is what -t json and -t yaml print: the parse result as data,
@@ -58,22 +61,65 @@ type structuredField struct {
 }
 
 // showStructured writes the parse result as JSON or YAML. It is a document
-// for another program: no colours, no header lines, and it stays UTF-8 even
-// where the locale asks for another character set.
+// for another program, so it has no colours and no header lines, but it goes
+// out in the terminal's character set like every other view; a rune the
+// charset cannot hold is written as an escape, which keeps the document
+// whole.
 func showStructured(p *Printer, res *model.ParseResult, opts Options) error {
 	doc := structuredDocOf(res, opts)
 	if opts.View == "yaml" {
-		enc := yaml.NewEncoder(p.W)
-		enc.SetIndent(2)
-		if err := enc.Encode(doc); err != nil {
+		text, err := yamlText(doc, p.Charset)
+		if err != nil {
 			return err
 		}
-		return enc.Close()
+		_, err = io.WriteString(p.W, p.Charset.ConvertYAML(text))
+		return err
 	}
-	enc := json.NewEncoder(p.W)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	return enc.Encode(doc)
+	if err := enc.Encode(doc); err != nil {
+		return err
+	}
+	_, err := io.WriteString(p.W, p.Charset.ConvertJSON(buf.String()))
+	return err
+}
+
+// yamlText renders doc, quoting the scalars that hold a rune the charset
+// cannot hold: the conversion writes such a rune as an escape, and that is
+// only an escape inside double quotes.
+func yamlText(doc structuredDoc, c termenc.Charset) (string, error) {
+	var node yaml.Node
+	if err := node.Encode(doc); err != nil {
+		return "", err
+	}
+	quoteUnencodable(&node, c)
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&node); err != nil {
+		return "", err
+	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func quoteUnencodable(n *yaml.Node, c termenc.Charset) {
+	if n.Kind == yaml.ScalarNode {
+		for _, r := range n.Value {
+			if !c.CanEncode(r) {
+				n.Style = yaml.DoubleQuotedStyle
+				return
+			}
+		}
+		return
+	}
+	for _, child := range n.Content {
+		quoteUnencodable(child, c)
+	}
 }
 
 func structuredDocOf(res *model.ParseResult, opts Options) structuredDoc {
