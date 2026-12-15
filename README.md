@@ -111,7 +111,7 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 
 本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`；spec/配置从任意目录都能命中，示例中的数据文件路径按实际位置调整（或使用绝对路径）。
 
-完整的 spec 规范、硬规则与工作流见 [skills/sv/SKILL.md](skills/sv/SKILL.md)（该文件同时是给 AI agent 用的 skill，可直接放入 `~/.agents/skills/` 或项目 `.zcode/skills/`）。
+spec 编写与校验见 [skills/sv-spec/SKILL.md](skills/sv-spec/SKILL.md)，`sv edit` 改值见 [skills/sv-edit/SKILL.md](skills/sv-edit/SKILL.md)（两份都是给 AI agent 用的 skill，可分别放入 `~/.agents/skills/` 或项目 `.zcode/skills/`）。
 
 配置/路径解析：`specs_dir`、`overrides[].spec` 相对**项目根**（可执行文件向上找到的目录）解析；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。CLI 显式参数（`-p/--proto`、输入文件路径）仍相对**当前工作目录**。
 
