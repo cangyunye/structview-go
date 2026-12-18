@@ -22,12 +22,19 @@ import (
 
 var errFlag = errors.New("flag error")
 
+// exitStatus is a silent non-zero exit: the command already printed its
+// result (for example sv diff with differences or sv check with a failed
+// check), so Main must not print an extra error line.
+type exitStatus int
+
+func (e exitStatus) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+
 type usageError struct{ msg string }
 
 func (e usageError) Error() string { return e.msg }
 func (e usageError) Unwrap() error { return errFlag }
 
-var version = "0.6.1"
+var version = "0.7.0"
 
 // Main is the sv entry point; it returns a process exit code.
 func Main() int {
@@ -39,6 +46,10 @@ func Main() int {
 	err := root.Execute()
 	if err == nil {
 		return 0
+	}
+	var status exitStatus
+	if errors.As(err, &status) {
+		return int(status)
 	}
 	stderr := termenc.Output(os.Stderr)
 	if errors.Is(err, errFlag) {
@@ -69,7 +80,7 @@ func newRoot() *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usageError{msg: err.Error()}
 	})
-	root.AddCommand(newReadCmd(), newEditCmd(), newDetectCmd(), newSpecCmd())
+	root.AddCommand(newReadCmd(), newEditCmd(), newDiffCmd(), newCheckCmd(), newDetectCmd(), newSpecCmd())
 	return root
 }
 

@@ -55,7 +55,91 @@ func Open(path string, opts Options) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseResolved(path, filename, data, s, specSource, opts)
+}
 
+// OpenShared opens two files with one shared protocol. An explicit Proto in
+// opts wins for both. Without it the files are resolved independently: the
+// same spec is shared, a single matched spec is used for both sides, no spec
+// falls back for both, and two different specs are an error instead of a
+// guess.
+func OpenShared(leftPath, rightPath string, opts Options) (*File, *File, error) {
+	if leftPath == "-" && rightPath == "-" {
+		return nil, nil, fmt.Errorf("两个输入不能同时是标准输入")
+	}
+	if opts.Proto != "" {
+		left, err := Open(leftPath, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		right, err := Open(rightPath, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return left, right, nil
+	}
+	ldata, lname, lmatch, err := ReadInput(leftPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	rdata, rname, rmatch, err := ReadInput(rightPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	ls, lsrc, err := ResolveSpec(lmatch, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	rs, rsrc, err := ResolveSpec(rmatch, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	var s *spec.Spec
+	var source string
+	switch {
+	case ls != nil && rs != nil:
+		if !sameSpecPath(ls.Path, rs.Path) {
+			return nil, nil, fmt.Errorf("两侧自动识别协议不同（左：%s，右：%s）；sv diff 要求共用协议，请用 -p/--proto 指定", specLabel(ls, lsrc), specLabel(rs, rsrc))
+		}
+		s, source = ls, lsrc
+	case ls != nil:
+		s, source = ls, lsrc
+	case rs != nil:
+		s, source = rs, rsrc
+	}
+	left, err := parseResolved(leftPath, lname, ldata, s, source, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	right, err := parseResolved(rightPath, rname, rdata, s, source, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s == nil {
+		note := "未匹配到 spec，两侧均使用兜底解析"
+		left.Res.Warnings = append(left.Res.Warnings, note)
+		right.Res.Warnings = append(right.Res.Warnings, note)
+	}
+	return left, right, nil
+}
+
+func sameSpecPath(a, b string) bool {
+	aa, err1 := filepath.Abs(a)
+	bb, err2 := filepath.Abs(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return filepath.Clean(aa) == filepath.Clean(bb)
+}
+
+func specLabel(s *spec.Spec, source string) string {
+	if s.Name != "" {
+		return s.Name + "（" + source + "）"
+	}
+	return source
+}
+
+func parseResolved(path, filename string, data []byte, s *spec.Spec, specSource string, opts Options) (*File, error) {
 	specEnc := ""
 	if s != nil {
 		specEnc = s.Encoding

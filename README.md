@@ -16,6 +16,8 @@
 - **视图**：`table` / `detail` / `hex` / `json` / `yaml`，缺省 `detail`（`-t/--view` 或 `SV_VIEW` 可切），圆角全框线表格、类型着色、CJK 宽度、宽表按终端宽度分段；`json`/`yaml` 是给程序读的结构化输出
 - **字段别名**：spec 的 `fields` 支持 `alias`，表格/详情/`spec check` 显示 `英文名 · 中文译名`
 - **交互查看**：TTY 下 `table` / `detail` 自动进入 bubbletea 视图，支持滚动、翻页、字段分段切换、table↔detail；`--no-tui`、`SV_NO_TUI` 或管道输出保持静态
+- **双文件比较（`sv diff`）**：共用协议的按位置差异比较（头部/体/尾部，不排序），比较原始值；支持仅差异、带“差异”列的 detail、JSON 三种输出；`-t/--view` 或 `SV_DIFF_VIEW` 控制
+- **单文件检查（`sv check`）**：`sv check <file> '<表达式>'` 按预期表达式检查任意头/体/尾字段，位置参数可空；默认只比较原始值，`--strict` / `SV_CHECK_STRICT` 才额外校验引用字段的声明类型；另提供显式 `int/dec/date/time/trim` 语义函数
 - **改值（`sv edit`）**：jq 风格表达式 `'#3.交易金额=200.00'`；`#1-5` / `#1,3` / `#*` 批量，`#0` / `#-1` 改文件头/尾；先全量校验、全有或全无，再原子写回，只动目标字段的字节，编码/BOM/行尾不变；`--dry-run`、交互模式、`--json`
 - **`sv-web`**：独立二进制，在本机浏览器里按表单改值，逐字段校验、预览后写回
 - **单静态二进制**：Linux amd64 约 8.4 MB（UPX 后约 2.3 MB）
@@ -25,7 +27,7 @@
 ### 下载 Release
 
 ```bash
-curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.6.1_linux_amd64.tar.gz | tar xz
+curl -L https://github.com/cangyunye/structview-go/releases/latest/download/structview_0.7.0_linux_amd64.tar.gz | tar xz
 sudo install -m 0755 sv /usr/local/bin/sv
 sudo install -m 0755 sv-web /usr/local/bin/sv-web   # 可选：浏览器编辑器
 ```
@@ -90,6 +92,11 @@ sv read samples/data/T1.111.2020.csv -r 2-3
 sv read samples/data/T2.333.2026.csv -t json | jq .records[0]   # 结构化输出（给程序读）
 sv edit samples/data/T2.333.2026.csv --dry-run '#2.交易金额 = 100.00'   # 只预览
 sv edit samples/data/T1.111.2020.csv '#*.状态 = "00"'                   # 批量写回
+sv diff old.csv new.csv -p specs/t2-333.yaml
+sv diff old.csv new.csv -p specs/t2-333.yaml -t detail
+sv diff old.csv new.csv -p specs/t2-333.yaml -t json
+sv check data/boss.03 -p specs/cdr.yaml 'head[1].1 == "H"; body[3].7 == "13502406455"'
+sv check --strict data/boss.03 -p specs/cdr.yaml 'body[1].3 == "00038"'
 sv spec check specs/t1-111.yaml
 sv detect samples/data/unknown.dat
 cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
@@ -109,9 +116,39 @@ cat samples/data/T1.111.2020.csv | sv read -p specs/t1-111.yaml -e gbk -
 
 管道、重定向、`TERM=dumb`、`--no-tui` 或 `SV_NO_TUI` 时仍输出完整静态结果，适合 `less` 和脚本。交互视图使用 alt-screen；退出后会把最后一帧回显到普通 scrollback，再输出 trailer/警告。
 
+### 双文件比较（`sv diff`）
+
+```bash
+sv diff [flags] <left> <right>
+```
+
+- 只做双文件比较，两侧必须共用同一协议，只保留 `-p/--proto`；自动识别到不同协议时报错，要求 `-p` 指定。
+- 头部、体、尾部按原始序号位置比较，**不排序、不重新编号**；比较基于字段原始值 `Raw`，不按格式化显示值。
+- 输出方式由 `-t/--view` 或 `SV_DIFF_VIEW` 控制，参数优先，缺省 `diff`：
+  - `diff`：只输出差异；
+  - `detail`：完整文档，字段表多一列“差异”（静态输出，不进入 TUI）；
+  - `json`：结构化结果，编码跟 `read -t json` 一样跟随终端 locale；脚本需要 UTF-8 时用 `SV_IOENCODING=utf-8`。
+- 退出码：`0` 无差异，`1` 有差异，`2` 用法/读取/协议错误。
+
+### 单文件预期检查（`sv check`）
+
+```bash
+sv check [--strict] <file> '<预期表达式>'
+```
+
+- 只检查单个文件，不区分左右；表达式是必需的位置参数，可为空字符串 `""`（检查 0 项，直接通过）。
+- 多项检查用 `;` 分隔：`head`/`body`/`tail` 表示整段，`head[1].1`、`head.2`、`body[3].7`、`body[3].交易金额`、`body[2-4].7`、`body[last].7`、`body[*].7`、`tail[1].2` 定位到记录/字段。
+- 字段按协议 `name` 或 1 起始序号选择；`alias` 只展示，不作为选择器。
+- 默认非严格：`==`、`!=`、`=~`、`!~` 只比较原始原文，不校验声明类型。预期值写文件里的原始格式（如日期 `20141230`、整数 `00038`、小数 `10050`、枚举 `00`、时间 `231000`）。
+- `--strict` / `SV_CHECK_STRICT`（参数优先，默认关闭）只额外校验表达式引用字段的声明类型（`int/dec/date/time/hex` 解析合法；`enum` 原始码在 `map` 内），不转换预期值、不改变比较值。
+- 显式语义函数与严格模式无关：`int(x)`、`dec(x)`、`date(x)`、`time(x)`、`trim(x)`、`count(x)`；语义函数返回规范值再比较，例如 `date(body[1].2) == "2026-01-01"`、`dec(body[1].3) == "100.50"`。
+- 退出码：`0` 全部通过或空表达式，`1` 有检查失败，`2` 用法/读取/表达式语法错误。
+
+完整语义见 [docs/diff-check-spec.md](docs/diff-check-spec.md)。
+
 本仓库自带示例 `specs/`、`samples/` 和 `.structview/config.yaml`；spec/配置从任意目录都能命中，示例中的数据文件路径按实际位置调整（或使用绝对路径）。
 
-spec 编写与校验见 [skills/sv-spec/SKILL.md](skills/sv-spec/SKILL.md)，`sv edit` 改值见 [skills/sv-edit/SKILL.md](skills/sv-edit/SKILL.md)（两份都是给 AI agent 用的 skill，可分别放入 `~/.agents/skills/` 或项目 `.zcode/skills/`）。
+spec 编写与校验见 [skills/sv-spec/SKILL.md](skills/sv-spec/SKILL.md)，双文件比较见 [skills/sv-diff/SKILL.md](skills/sv-diff/SKILL.md)，单文件预期检查见 [skills/sv-check/SKILL.md](skills/sv-check/SKILL.md)，`sv edit` 改值见 [skills/sv-edit/SKILL.md](skills/sv-edit/SKILL.md)（四份都是给 AI agent 用的独立 skill，可分别放入 `~/.agents/skills/` 或项目 `.zcode/skills/`）。
 
 配置/路径解析：`specs_dir`、`overrides[].spec` 相对**项目根**（可执行文件向上找到的目录）解析；`specs_dir` 默认 `specs`、`.structview/specs`；`overrides` 的 glob 匹配 basename，优先于 spec 自带 `match`。CLI 显式参数（`-p/--proto`、输入文件路径）仍相对**当前工作目录**。
 
@@ -121,6 +158,8 @@ spec 编写与校验见 [skills/sv-spec/SKILL.md](skills/sv-spec/SKILL.md)，`sv
 |---|---|
 | `SV_NO_TUI` | 非空时等同 `--no-tui`；`SV_NO_TUI= sv read …` 置空可临时恢复交互视图 |
 | `SV_VIEW` | `sv read` 的缺省视图（`table`/`detail`/`hex`/`json`/`yaml`）；缺省 `detail`，`-t/--view` 优先 |
+| `SV_DIFF_VIEW` | `sv diff` 的缺省视图（`diff`/`detail`/`json`）；缺省 `diff`，`-t/--view` 优先；不影响 `read` |
+| `SV_CHECK_STRICT` | `1/true/on` 开启 `sv check --strict`，`0/false/off/空` 关闭；缺省关闭，`--strict=false` 可覆盖；其他值报用法错误 |
 | `COLUMNS` | 正整数时作为表格布局宽度，优先于终端实际宽度 |
 | `NO_COLOR` / `FORCE_COLOR` | 非空时禁用 / 强制彩色输出 |
 | `SV_IOENCODING` | 强制终端字符集（`gbk`、`utf-8`、`gb18030`、`iso-8859-1`…），优先于 locale；locale 与终端实际编码不一致时用 |
@@ -493,14 +532,14 @@ gofmt -w .
 打 tag 后由 GitHub Actions + GoReleaser 构建 Linux amd64/arm64 资产（每个压缩包里是 `sv` 和 `sv-web` 两个二进制）：
 
 ```bash
-git tag -a v0.6.1 -m "v0.6.1"
-git push origin v0.6.1
+git tag -a v0.7.0 -m "v0.7.0"
+git push origin v0.7.0
 ```
 
 手动构建 release 资产：
 
 ```bash
-make cross VERSION=0.6.1
+make cross VERSION=0.7.0
 ```
 
 ## License
